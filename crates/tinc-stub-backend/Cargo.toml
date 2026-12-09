@@ -1,0 +1,10 @@
+[package]
+name = "tinc-stub-backend"
+description = "tinc-app 用的轻量 winc-backend 桩包，仅保留纯本地路径与文件操作。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true

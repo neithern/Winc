@@ -44,6 +44,7 @@ mod samples;
 mod server;
 mod sparkle;
 mod syntax;
+mod tinc_dmg;
 mod vim;
 
 fn main() -> ExitCode {
@@ -57,6 +58,12 @@ fn main() -> ExitCode {
                 println!("{}（{version}）", app.display());
                 true
             }),
+        Some("tinc-app") => app_options(&args[1..])
+            .and_then(|(target, prebuilt)| tinc_dmg::app(target, prebuilt))
+            .map(|(app, version)| {
+                println!("{}（{version}）", app.display());
+                true
+            }),
         Some("sparkle") => sparkle::unpacked().map(|dir| {
             println!("{}", dir.join("bin").display());
             true
@@ -65,6 +72,9 @@ fn main() -> ExitCode {
         Some("windows-appcast") => appcast(feed::Platform::Windows, &args, "安装包"),
         Some("dmg") => dmg_options(&args[1..])
             .and_then(|(app, output)| dmg::dmg(app, output))
+            .map(|_| true),
+        Some("tinc-dmg") => dmg_options(&args[1..])
+            .and_then(|(app, output)| tinc_dmg::dmg(app, output))
             .map(|_| true),
         Some("icons") if args.len() == 2 => icons::write(Path::new(&args[1])).map(|_| true),
         Some("server") => server::build(&args[1..]).map(|dir| {
@@ -186,6 +196,20 @@ fn build_release(targets: &[&str]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if !status.success() {
         return Err("release 构建失败".into());
+    }
+    Ok(())
+}
+
+/// 构建 release 版的独立终端主程序 `tinc` 和辅助进程 `winc-pty`。
+fn build_tinc_release(targets: &[&str]) -> Result<(), String> {
+    let status = Command::new(env!("CARGO"))
+        .args(["build", "--release", "-p", "tinc", "-p", "winc-pty"])
+        .args(targets.iter().flat_map(|t| ["--target", t]))
+        .current_dir(root())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("tinc release 构建失败".into());
     }
     Ok(())
 }
