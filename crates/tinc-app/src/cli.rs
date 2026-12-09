@@ -23,6 +23,7 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "wait" => Some(cmd_wait(&args[1..])),
         "capture" => Some(cmd_capture(&args[1..])),
         "focus" => Some(cmd_focus(&args[1..])),
+        "preview" => Some(cmd_preview(&args[1..])),
         "status" => Some(cmd_status(&args[1..])),
         "hooks" => Some(cmd_hooks(&args[1..])),
         "skill" => Some(cmd_skill(&args[1..])),
@@ -52,6 +53,8 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc capture [--pane <id>] [--lines <n>] [--json]
                                       抓取指定窗格最近的屏幕与回滚文本
   tinc focus --pane <id>              切换到并聚焦指定窗格
+  tinc preview [--pane <id>] [--title <t>] [--close] <file...>
+                                      在 Tinc 高清浮层中预览本地图片（支持 - 从 stdin 读取）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
   tinc hooks [--install-claude | --print-claude]
                                       生成或安装 Claude Code Hooks → OSC 7501 桥接脚本
@@ -404,6 +407,119 @@ fn cmd_focus(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_preview(args: &[String]) -> ExitCode {
+    let mut pane = default_pane();
+    let mut title: Option<String> = None;
+    let mut close = false;
+    let mut raw_paths: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pane" => {
+                pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                i += 2;
+            }
+            "--title" | "-t" => {
+                title = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--close" => {
+                close = true;
+                i += 1;
+            }
+            "--" => {
+                raw_paths.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            other => {
+                raw_paths.push(other.to_owned());
+                i += 1;
+            }
+        }
+    }
+    if close {
+        let mut payload = String::from(r#"{"op":"preview","close":true"#);
+        if let Some(pane) = pane {
+            payload.push_str(&format!(r#","pane":{pane}"#));
+        }
+        payload.push('}');
+        return match send_request(&payload) {
+            Ok(resp) => {
+                println!("{resp}");
+                exit_from_json(&resp)
+            }
+            Err(err) => {
+                eprintln!("tinc preview: {err}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if raw_paths.is_empty() {
+        eprintln!("tinc preview: 请指定一个或多个图片路径（或 `-` 从标准输入读取，或 `--close` 关闭预览）");
+        return ExitCode::FAILURE;
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut resolved: Vec<String> = Vec::with_capacity(raw_paths.len());
+    for (idx, raw) in raw_paths.iter().enumerate() {
+        if raw == "-" {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            if let Err(err) = std::io::stdin().read_to_end(&mut buf) {
+                eprintln!("tinc preview: 读取标准输入失败：{err}");
+                return ExitCode::FAILURE;
+            }
+            if buf.is_empty() {
+                eprintln!("tinc preview: 标准输入为空");
+                return ExitCode::FAILURE;
+            }
+            let tmp = std::env::temp_dir().join(format!(
+                "tinc-preview-{}-{idx}.img",
+                std::process::id()
+            ));
+            if let Err(err) = std::fs::write(&tmp, &buf) {
+                eprintln!("tinc preview: 写入临时图片失败：{err}");
+                return ExitCode::FAILURE;
+            }
+            resolved.push(tmp.to_string_lossy().into_owned());
+            continue;
+        }
+        let path = if let Some(rest) = raw.strip_prefix("~/")
+            && let Some(home) = &home
+        {
+            home.join(rest)
+        } else {
+            let p = PathBuf::from(raw);
+            if p.is_absolute() { p } else { cwd.join(p) }
+        };
+        let canonical = std::fs::canonicalize(&path).unwrap_or(path);
+        if !canonical.is_file() {
+            eprintln!("tinc preview: 文件不存在：{}", canonical.display());
+            return ExitCode::FAILURE;
+        }
+        resolved.push(canonical.to_string_lossy().into_owned());
+    }
+    let paths_json: Vec<String> = resolved.iter().map(|p| json_string(p)).collect();
+    let mut payload = format!(r#"{{"op":"preview","paths":[{}]"#, paths_json.join(","));
+    if let Some(pane) = pane {
+        payload.push_str(&format!(r#","pane":{pane}"#));
+    }
+    if let Some(title) = title {
+        payload.push_str(&format!(r#","title":{}"#, json_string(&title)));
+    }
+    payload.push('}');
+    match send_request(&payload) {
+        Ok(resp) => {
+            println!("{resp}");
+            exit_from_json(&resp)
+        }
+        Err(err) => {
+            eprintln!("tinc preview: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn cmd_hooks(args: &[String]) -> ExitCode {
     let install_claude = args.iter().any(|a| a == "--install-claude");
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
@@ -645,6 +761,7 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 - `tinc wait --pane <id> --until done --timeout 120000` — Event-driven wait until a pane finishes, blocks, errors, or becomes idle (no polling needed).
 - `tinc capture --pane <id> --lines 200` — Read the recent output of a pane without asking the user to copy/paste.
 - `tinc focus --pane <id>` — Focus a pane in Tinc.
+- `tinc preview [--title "<text>"] <file...>` — Open one or more local images (charts, screenshots, diagrams) in Tinc's high-resolution Lightbox overlay (supports `-` from stdin and `--close`).
 - `tinc hooks --install-claude` — Install the Claude Code Hooks → OSC 7501 bridge.
 
 ## Reporting Program Status (OSC 7501)
