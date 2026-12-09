@@ -16,6 +16,8 @@ pub mod macos;
 pub mod menu;
 /// 多窗口事件循环与独立主窗口壳。
 pub mod shell;
+/// 命令行入口安装与卸载（`/usr/local/bin/tinc`）。
+pub mod shell_command;
 /// 主窗口、终端与设置浮层视图绘制（镜像 `winc-app/src/view` 结构）。
 pub mod view;
 
