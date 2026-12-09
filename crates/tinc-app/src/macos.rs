@@ -324,6 +324,7 @@ unsafe fn build_main_menu() {
             add_cmd_item(&menu, "查找…", MenuCommand::Find, "f", MOD_COMMAND, delegate);
             add_cmd_item(&menu, "清屏", MenuCommand::Clear, "k", MOD_COMMAND, delegate);
             add_separator(&menu);
+            add_responder_item(&menu, "开始听写…", sel!(startDictation:), "", 0);
             add_responder_item(
                 &menu,
                 "表情与符号",
@@ -613,11 +614,41 @@ mod text_input;
 
 pub use text_input::with_inserted_text;
 
-/// 截获内容视图的按键与输入法提交，补足 `winit` 对系统字符面板（Emoji）与输入法直出文字的处理。
+static SELECTED_RANGE_HOOKED: OnceLock<()> = OnceLock::new();
+
+/// 覆盖 `winit` 默认返回 `{NSNotFound, 0}` 的 `selectedRange`，改为返回 `{0, 0}`，
+/// 使 macOS 系统听写识别到有效插入点并向视图派发听写文本。
+fn install_selected_range_hook(class: &AnyClass) {
+    type SelectedRange = extern "C-unwind" fn(*mut AnyObject, Sel) -> NSRange;
+
+    extern "C-unwind" fn selected_range(_this: *mut AnyObject, _cmd: Sel) -> NSRange {
+        NSRange {
+            location: 0,
+            length: 0,
+        }
+    }
+
+    SELECTED_RANGE_HOOKED.get_or_init(|| {
+        // SAFETY: `class` 为有效的 `WinitView` 类对象；`selectedRange` 签名与 `SelectedRange`
+        // 一致（返回 `NSRange`，参数为 `self` 和 `_cmd`），与 `Imp` 同为 `extern "C-unwind"` 函数指针。
+        unsafe {
+            let method = ffi::class_getInstanceMethod(class, sel!(selectedRange));
+            if !method.is_null() {
+                let imp = std::mem::transmute::<SelectedRange, Imp>(selected_range);
+                let _ = ffi::method_setImplementation(method, imp);
+            }
+        }
+    });
+}
+
+/// 截获内容视图的按键与输入法提交，补足 `winit` 对系统字符面板（Emoji）、系统听写与输入法直出文字的处理。
 pub fn hook_text_input(
     window: &Arc<Window>,
     on_text: impl Fn(String) + Send + Sync + 'static,
 ) {
+    if let Some(view) = ns_view(window) {
+        install_selected_range_hook(view.class());
+    }
     text_input::hook_text_input(
         window,
         crate::winc::WindowProxy::new(move |crate::app::UserEvent::NativeText(text)| on_text(text)),
