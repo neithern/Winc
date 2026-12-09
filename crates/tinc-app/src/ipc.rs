@@ -108,6 +108,17 @@ pub enum IpcRequest {
         /// 目标窗格编号。
         pane: u16,
     },
+    /// 在 Tinc 内置浮层中预览一张或多张本地高清图片（旁路 CLI 预览）。
+    Preview {
+        /// 可选目标窗格编号（用于路由到对应窗口）。
+        pane: Option<u16>,
+        /// 本地图片绝对路径列表。
+        paths: Vec<String>,
+        /// 可选自定义标题。
+        title: Option<String>,
+        /// 若为 true 则关闭当前图片预览浮层。
+        close: bool,
+    },
 }
 
 /// 等待类请求的默认超时（毫秒：5 分钟）。
@@ -408,6 +419,26 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                 .ok_or_else(|| "missing or invalid field 'pane'".to_owned())?;
             Ok(IpcRequest::Focus { pane })
         }
+        "preview" => {
+            let close = map.get("close").and_then(|v| v.as_bool()).unwrap_or(false);
+            let paths = map
+                .get("paths")
+                .and_then(|v| v.as_str_array())
+                .map(|arr| arr.to_vec())
+                .unwrap_or_default();
+            if !close && paths.is_empty() {
+                return Err("missing field 'paths'".to_owned());
+            }
+            Ok(IpcRequest::Preview {
+                pane: map
+                    .get("pane")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u16::try_from(n).ok()),
+                paths,
+                title: map.get("title").and_then(|v| v.as_str()).map(str::to_owned),
+                close,
+            })
+        }
         other => Err(format!("unknown op '{other}'")),
     }
 }
@@ -415,6 +446,7 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
 #[derive(Debug)]
 enum JsonVal {
     Str(String),
+    Arr(Vec<String>),
     Num(u64),
     Bool(bool),
     Null,
@@ -424,6 +456,12 @@ impl JsonVal {
     fn as_str(&self) -> Option<&str> {
         match self {
             Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+    fn as_str_array(&self) -> Option<&[String]> {
+        match self {
+            Self::Arr(v) => Some(v.as_slice()),
             _ => None,
         }
     }
@@ -467,6 +505,7 @@ fn parse_flat_json_object(s: &str) -> Result<std::collections::BTreeMap<String, 
         skip_ws(&mut chars);
         let val = match chars.peek().copied() {
             Some('"') => JsonVal::Str(parse_json_str(&mut chars)?),
+            Some('[') => JsonVal::Arr(parse_json_str_array(&mut chars)?),
             Some('t') => {
                 consume_lit(&mut chars, "true")?;
                 JsonVal::Bool(true)
@@ -503,6 +542,40 @@ fn parse_flat_json_object(s: &str) -> Result<std::collections::BTreeMap<String, 
         }
     }
     Ok(map)
+}
+
+fn parse_json_str_array(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Result<Vec<String>, String> {
+    let skip_ws = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+        while it.peek().is_some_and(|c| c.is_whitespace()) {
+            it.next();
+        }
+    };
+    if chars.next() != Some('[') {
+        return Err("expected '['".to_owned());
+    }
+    let mut out = Vec::new();
+    loop {
+        skip_ws(chars);
+        if chars.peek() == Some(&']') {
+            chars.next();
+            break;
+        }
+        out.push(parse_json_str(chars)?);
+        skip_ws(chars);
+        match chars.peek().copied() {
+            Some(',') => {
+                chars.next();
+            }
+            Some(']') => {
+                chars.next();
+                break;
+            }
+            _ => return Err("expected ',' or ']'".to_owned()),
+        }
+    }
+    Ok(out)
 }
 
 fn consume_lit(
