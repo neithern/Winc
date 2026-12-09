@@ -508,6 +508,54 @@ fn draw_terminal_page(
     g3.bottom()
 }
 
+#[cfg(target_os = "macos")]
+fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let is_default = app.settings.default_terminal;
+    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "默认终端", p.text, clip);
+    let hint = if is_default {
+        "当前为默认（.command / ssh://）"
+    } else {
+        "接管 .command、可执行文件与 ssh://"
+    };
+    ui_text_small(frame, app, end + 10.0, row, hint, p.text_dim, clip);
+
+    let btn_label = if is_default {
+        "恢复系统终端"
+    } else {
+        "设为默认终端"
+    };
+    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
+    let bw = (tw + 20.0).ceil();
+    let btn = Rect::new(
+        row.right() - SETTINGS_INSET - bw,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        bw,
+        SETTINGS_CONTROL_H,
+    );
+    let hovered = app.settings.hover == Some(Hit::ToggleDefaultTerminal);
+    let fill = if !is_default {
+        if hovered {
+            p.accent.alpha(0.88)
+        } else {
+            p.accent
+        }
+    } else if hovered {
+        p.hover
+    } else {
+        p.selected_inactive
+    };
+    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    let text_color = if !is_default { p.editor_bg } else { p.text };
+    let tx = (btn.x + (btn.w - tw) / 2.0).round();
+    ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
+    let hit = btn.intersect(clip);
+    if hit.h > 0.0 && hit.w > 0.0 {
+        app.settings.hits.push((hit, Hit::ToggleDefaultTerminal));
+    }
+}
+
 fn draw_term_size_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     let size = app.config.terminal_size.unwrap_or(CODE_FONT);
     draw_stepper_row(
@@ -809,6 +857,16 @@ fn draw_about_page(
         p.text_muted,
         clip,
     );
+    #[cfg(target_os = "macos")]
+    {
+        let y = info.bottom() + SETTINGS_GROUP_GAP;
+        let y = draw_heading(app, frame, x, y, w, "系统集成", clip);
+        let g = Rect::new(x, y, w, SETTINGS_ROW);
+        frame.rect_clipped(g, RADIUS_CARD, p.group_bg, clip);
+        draw_default_terminal_row(app, frame, g, clip);
+        return g.bottom();
+    }
+    #[cfg(not(target_os = "macos"))]
     info.bottom()
 }
 

@@ -59,6 +59,7 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     std::fs::copy(built.join("winc-pty"), &helper).map_err(io)?;
     std::fs::write(contents.join("Info.plist"), info_plist(version)).map_err(io)?;
     std::fs::write(contents.join("PkgInfo"), "APPL????").map_err(io)?;
+    write_services_menu(&contents.join("Resources"))?;
 
     for name in ["LICENSE", "NOTICE"] {
         std::fs::copy(root().join(name), contents.join("Resources").join(name)).map_err(io)?;
@@ -273,12 +274,119 @@ fn fill_volume(volume: &Path, app: &Path, background: &Path, icon: &Path) -> Res
     Ok(())
 }
 
+/// 访达「服务」菜单中的服务名，也是 `ServicesMenu.strings` 中各语言译文的键。
+const SERVICE_TITLE: &str = "Open in Tinc";
+
+/// 终端可按扩展名识别的脚本与命令文件类型（补足系统未内置 UTI 的脚本扩展名）。
+const SHELL_EXTENSIONS: &[&str] = &[
+    "bash", "command", "csh", "fish", "ksh", "nu", "sh", "tcsh", "tool", "zsh",
+];
+
+/// 写入各语言的服务名（`<语言>.lproj/ServicesMenu.strings`），系统按用户的首选语言显示。
+fn write_services_menu(resources: &Path) -> Result<(), String> {
+    for (language, title) in [("en", SERVICE_TITLE), ("zh-Hans", "在 Tinc 中打开")] {
+        let dir = resources.join(format!("{language}.lproj"));
+        std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
+        let file = dir.join("ServicesMenu.strings");
+        std::fs::write(&file, format!("\"{SERVICE_TITLE}\" = \"{title}\";\n"))
+            .map_err(|e| format!("{}：{e}", file.display()))?;
+    }
+    Ok(())
+}
+
+/// 生成一项 `CFBundleDocumentTypes` 条目。
+fn document_type(name: &str, role: &str, rank: &str, key: &str, values: &[&str]) -> String {
+    let values: String = values
+        .iter()
+        .map(|value| format!("\t\t\t\t<string>{value}</string>\n"))
+        .collect();
+    format!(
+        "\t\t<dict>\n\
+         \t\t\t<key>CFBundleTypeName</key>\n\t\t\t<string>{name}</string>\n\
+         \t\t\t<key>CFBundleTypeRole</key>\n\t\t\t<string>{role}</string>\n\
+         \t\t\t<key>LSHandlerRank</key>\n\t\t\t<string>{rank}</string>\n\
+         \t\t\t<key>{key}</key>\n\t\t\t<array>\n{values}\t\t\t</array>\n\
+         \t\t</dict>\n"
+    )
+}
+
+/// 生成 Tinc 的 `CFBundleDocumentTypes`：文件夹、Shell 脚本与 Unix 可执行文件。
+///
+/// 全部声明为 `Alternate`，不抢占系统终端或编辑器的默认打开方式。
+fn document_types() -> String {
+    let scripts = [
+        "com.apple.terminal.shell-script",
+        "public.shell-script",
+        "public.unix-executable",
+    ];
+    [
+        document_type(
+            "Folder",
+            "Shell",
+            "Alternate",
+            "LSItemContentTypes",
+            &["public.folder"],
+        ),
+        document_type(
+            "Shell Script",
+            "Shell",
+            "Alternate",
+            "LSItemContentTypes",
+            &scripts,
+        ),
+        document_type(
+            "Shell Script",
+            "Shell",
+            "Alternate",
+            "CFBundleTypeExtensions",
+            SHELL_EXTENSIONS,
+        ),
+    ]
+    .concat()
+}
+
 fn info_plist(version: &str) -> String {
+    let types = document_types();
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+{types}	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>{BUNDLE_ID}</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>ssh</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>{SERVICE_TITLE}</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>openInTinc</string>
+			<key>NSRequiredContext</key>
+			<dict/>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.folder</string>
+				<string>public.shell-script</string>
+				<string>public.unix-executable</string>
+				<string>com.apple.terminal.shell-script</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
@@ -313,4 +421,93 @@ fn info_plist(version: &str) -> String {
 </plist>
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn info_plist_declares_open_in_tinc_service_and_is_valid_plist() {
+        let plist = info_plist("1.2.3");
+        let start = plist.find("<key>NSServices</key>").expect("声明了服务");
+        let service = &plist[start..];
+        let service = &service[..service.find("</array>\n\t<key>").unwrap()];
+        for want in [
+            "<string>Open in Tinc</string>",
+            "<key>NSMessage</key>\n\t\t\t<string>openInTinc</string>",
+            "<key>NSRequiredContext</key>\n\t\t\t<dict/>",
+            "<string>public.folder</string>",
+            "<string>public.shell-script</string>",
+            "<string>public.unix-executable</string>",
+            "<string>com.apple.terminal.shell-script</string>",
+        ] {
+            assert!(service.contains(want), "{want}\n{service}");
+        }
+        assert!(!service.contains("public.data") && !service.contains("public.item"));
+
+        if cfg!(target_os = "macos") {
+            let file =
+                std::env::temp_dir().join(format!("tinc-info-{}.plist", std::process::id()));
+            std::fs::write(&file, &plist).unwrap();
+            let lint = Command::new("plutil")
+                .arg("-lint")
+                .arg(&file)
+                .output()
+                .unwrap();
+            let _ = std::fs::remove_file(&file);
+            assert!(
+                lint.status.success(),
+                "{}",
+                String::from_utf8_lossy(&lint.stdout)
+            );
+        }
+    }
+
+    #[test]
+    fn info_plist_declares_terminal_document_types() {
+        let plist = info_plist("1.2.3");
+        let start = plist.find("<key>CFBundleDocumentTypes</key>").unwrap();
+        let types = &plist[start..];
+        let types = &types[..types.find("\t</array>\n\t<key>").unwrap()];
+        for kind in [
+            "public.folder",
+            "com.apple.terminal.shell-script",
+            "public.shell-script",
+            "public.unix-executable",
+        ] {
+            assert!(types.contains(&format!("<string>{kind}</string>")), "{kind}");
+        }
+        for ext in SHELL_EXTENSIONS {
+            assert!(types.contains(&format!("\t<string>{ext}</string>")), "{ext}");
+        }
+        assert_eq!(types.matches("<string>Alternate</string>").count(), 3);
+        assert_eq!(types.matches("<string>Shell</string>").count(), 3);
+    }
+
+    #[test]
+    fn info_plist_declares_ssh_url_scheme() {
+        let plist = info_plist("1.2.3");
+        let start = plist
+            .find("<key>CFBundleURLTypes</key>")
+            .expect("声明了协议");
+        let urls = &plist[start..];
+        let urls = &urls[..urls.find("</array>\n\t<key>").unwrap()];
+        assert!(urls.contains("<string>ssh</string>"), "{urls}");
+        assert!(urls.contains(&format!("<string>{BUNDLE_ID}</string>")), "{urls}");
+    }
+
+    #[test]
+    fn services_menu_titles_are_written_for_each_language() {
+        let dir =
+            std::env::temp_dir().join(format!("tinc-services-menu-{}", std::process::id()));
+        write_services_menu(&dir).unwrap();
+        let read = |language: &str| {
+            std::fs::read_to_string(dir.join(format!("{language}.lproj/ServicesMenu.strings")))
+                .unwrap()
+        };
+        assert_eq!(read("en"), "\"Open in Tinc\" = \"Open in Tinc\";\n");
+        assert_eq!(read("zh-Hans"), "\"Open in Tinc\" = \"在 Tinc 中打开\";\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

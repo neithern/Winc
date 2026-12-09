@@ -11,7 +11,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Window, WindowId};
 
 use crate::app::state::{DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, TincState};
-use crate::app::{TincApp, build_font_set};
+use crate::app::{OpenTarget, TincApp, build_font_set};
 use crate::menu::MenuCommand;
 use crate::theme::Themes;
 
@@ -32,6 +32,9 @@ pub enum TincEvent {
     /// macOS 字符面板（表情与符号）等在按键外提交的原生文字。
     #[cfg(target_os = "macos")]
     NativeText(u32, String),
+    /// 访达「打开方式」、拖到程序坞、`ssh://` 链接或「服务 → 在 Tinc 中打开」交来的目标。
+    #[cfg(target_os = "macos")]
+    OpenTargets(Vec<OpenTarget>),
 }
 
 struct WindowSlot {
@@ -304,6 +307,15 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     slot.app.on_ime_commit(&text);
                 }
             }
+            #[cfg(target_os = "macos")]
+            TincEvent::OpenTargets(targets) => {
+                if self.windows.is_empty() {
+                    self.spawn_window(event_loop);
+                }
+                if let Some(app) = self.target_window_mut() {
+                    app.open_targets(&targets);
+                }
+            }
         }
         self.drop_closed(event_loop);
     }
@@ -413,6 +425,13 @@ pub fn run() {
             return;
         }
     };
+    #[cfg(target_os = "macos")]
+    {
+        let proxy = event_loop.create_proxy();
+        crate::macos::on_open_files(move |targets| {
+            let _ = proxy.send_event(TincEvent::OpenTargets(targets));
+        });
+    }
     let mut shell = TincShell::new(event_loop.create_proxy(), config, themes);
     if let Err(err) = event_loop.run_app(&mut shell) {
         eprintln!("tinc: 事件循环异常退出：{err}");
