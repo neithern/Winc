@@ -1,20 +1,46 @@
 //! Tinc 设置浮层状态与动作（镜像 `winc-app/src/app/settings` 逻辑，只保留终端必要设置项）。
 //!
-//! 视图绘制位于 `crate::view::settings`；改动即时生效并增量写回与 Winc 共用的 `config.json`。
+//! 视图绘制位于 `crate::view::settings`；改动即时生效并增量写回 Tinc 独立的 `config.json`。
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
 use winc_config::{Config, CursorStyle, ThemeChoice};
 
 use crate::field::TextField;
-use crate::theme::{CODE_FONT, Themes};
+use crate::menu::{MenuCommand, PopupEntry};
+use crate::theme::{CODE_FONT, Themes, UI_FONT};
 
 /// 「关于」页应用图标逐层出现的时长（与 Winc `LOGO_BUILD` 一致）。
 pub(crate) const LOGO_BUILD: Duration = Duration::from_millis(1100);
 
 /// 界面缩放档位（百分比）。
 pub(crate) const ZOOM_STEPS: [u16; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
+
+/// Tinc 界面与终端的默认字重。
+pub(crate) const DEFAULT_FONT_WEIGHT: u16 = 450;
+
+/// 界面字重步进值（可调范围为 `Config::FONT_WEIGHT_RANGE`）。
+pub(crate) const FONT_WEIGHT_STEP: u16 = 50;
+
+/// 界面字体菜单中直接列出的常用界面字体（与 Winc `COMMON_UI_FONTS` 一致）。
+const COMMON_UI_FONTS: &[&str] = &[
+    "Cantarell",
+    "DejaVu Sans",
+    "Helvetica Neue",
+    "Hiragino Sans GB",
+    "Inter",
+    "Microsoft YaHei",
+    "Noto Sans",
+    "Noto Sans SC",
+    "PingFang SC",
+    "Roboto",
+    "SF Pro",
+    "Segoe UI",
+    "Source Han Sans SC",
+    "Ubuntu",
+];
 
 /// 设置页分类（只保留终端应用必要的四页）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +77,12 @@ pub(crate) enum SettingKey {
     ThemeMode,
     /// 界面缩放。
     Zoom,
+    /// 界面字体。
+    UiFont,
+    /// 界面字号。
+    UiSize,
+    /// 界面字重。
+    UiFontWeight,
     /// 终端字号。
     TermSize,
     /// 终端光标形状。
@@ -88,6 +120,12 @@ pub(crate) enum Hit {
     NamedTheme(bool, usize),
     /// 界面缩放 `-` / `+`。
     Zoom(bool),
+    /// 打开界面字体选择菜单。
+    UiFontMenu,
+    /// 界面字号 `-` / `+`。
+    UiSize(bool),
+    /// 界面字重 `-` / `+`。
+    UiFontWeight(bool),
     /// 终端字号 `-` / `+`。
     TermSize(bool),
     /// 切换终端光标形状（循环或点击分段）。
@@ -131,6 +169,8 @@ pub(crate) enum HitEffect {
     ConfigChanged,
     /// 点击了左侧搜索框，需要将焦点切到 `Focus::SettingsSearch`。
     FocusSearch,
+    /// 点击了「界面字体」选择框，需要弹出原生字体菜单。
+    OpenUiFontMenu,
     /// 点击了「设为默认终端 / 恢复系统终端」。
     #[cfg(target_os = "macos")]
     ToggleDefaultTerminal,
@@ -208,6 +248,8 @@ impl SettingsUi {
         self.hover = None;
         self.version_copied = false;
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
+        // 后台预热已安装字体列表，避免首次打开「界面字体」菜单时卡顿。
+        std::thread::spawn(cpui_render::installed_fonts);
         #[cfg(target_os = "macos")]
         {
             self.default_terminal = crate::macos::is_default_terminal();
@@ -256,6 +298,14 @@ impl SettingsUi {
             .find(|(r, _)| r.contains(x, y))
             .map(|&(_, h)| h)
     }
+
+    /// 返回本帧中指定部件的绘制区域。
+    pub(crate) fn rect_of(&self, target: Hit) -> Option<Rect> {
+        self.hits
+            .iter()
+            .find(|(_, hit)| *hit == target)
+            .map(|&(rect, _)| rect)
+    }
 }
 
 /// 判断某项设置是否偏离默认值（用于显示「恢复默认」链接）。
@@ -263,6 +313,13 @@ pub(crate) fn is_changed(config: &Config, key: SettingKey) -> bool {
     match key {
         SettingKey::ThemeMode => config.theme.is_some_and(|v| v != ThemeChoice::Auto),
         SettingKey::Zoom => config.ui_zoom.is_some_and(|v| v != 100),
+        SettingKey::UiFont => config.ui_font.is_some(),
+        SettingKey::UiSize => config
+            .ui_size
+            .is_some_and(|v| (v - UI_FONT).abs() > 0.01),
+        SettingKey::UiFontWeight => config
+            .ui_font_weight
+            .is_some_and(|v| v != DEFAULT_FONT_WEIGHT),
         SettingKey::TermSize => config
             .terminal_size
             .is_some_and(|v| (v - CODE_FONT).abs() > 0.01),
@@ -280,6 +337,21 @@ pub(crate) fn is_changed(config: &Config, key: SettingKey) -> bool {
         SettingKey::Prompt => config.terminal_prompt == Some(false),
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
     }
+}
+
+/// 按 [`FONT_WEIGHT_STEP`]（50）步进字重并限制在 [`Config::FONT_WEIGHT_RANGE`] 内。
+fn step_weight(current: u16, up: bool) -> u16 {
+    let min = *Config::FONT_WEIGHT_RANGE.start() as u16;
+    let max = *Config::FONT_WEIGHT_RANGE.end() as u16;
+    let rem = current % FONT_WEIGHT_STEP;
+    let next = if up {
+        current.saturating_add(FONT_WEIGHT_STEP - rem)
+    } else if rem == 0 {
+        current.saturating_sub(FONT_WEIGHT_STEP)
+    } else {
+        current - rem
+    };
+    next.clamp(min, max)
 }
 
 /// 应用设置点击动作，返回结果供 `TincApp` 同步配置或焦点。
@@ -341,7 +413,22 @@ pub(crate) fn apply_hit(
             } else {
                 idx.saturating_sub(1)
             };
-            config.ui_zoom = Some(ZOOM_STEPS[next]);
+            let zoom = ZOOM_STEPS[next];
+            config.ui_zoom = (zoom != 100).then_some(zoom);
+            HitEffect::ConfigChanged
+        }
+        Hit::UiFontMenu => HitEffect::OpenUiFontMenu,
+        Hit::UiSize(inc) => {
+            let cur = config.ui_size.unwrap_or(UI_FONT);
+            let range = Config::UI_SIZE_RANGE;
+            let next = (if inc { cur + 1.0 } else { cur - 1.0 }).clamp(*range.start(), *range.end());
+            config.ui_size = Some(next);
+            HitEffect::ConfigChanged
+        }
+        Hit::UiFontWeight(inc) => {
+            let cur = config.ui_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            let next = step_weight(cur, inc);
+            config.ui_font_weight = (next != DEFAULT_FONT_WEIGHT).then_some(next);
             HitEffect::ConfigChanged
         }
         Hit::TermSize(inc) => {
@@ -410,6 +497,9 @@ pub(crate) fn apply_hit(
             match key {
                 SettingKey::ThemeMode => config.theme = None,
                 SettingKey::Zoom => config.ui_zoom = None,
+                SettingKey::UiFont => config.ui_font = None,
+                SettingKey::UiSize => config.ui_size = None,
+                SettingKey::UiFontWeight => config.ui_font_weight = None,
                 SettingKey::TermSize => config.terminal_size = None,
                 SettingKey::CursorStyle => config.terminal_cursor_style = None,
                 SettingKey::CursorBlinking => config.terminal_cursor_blinking = None,
@@ -433,4 +523,106 @@ pub(crate) fn apply_hit(
         }
         Hit::Card => HitEffect::None,
     }
+}
+
+/// 构造「界面字体」原生弹出菜单（对齐 Winc `font_menu(Setting::UiFont, current)`）。
+#[cfg(target_os = "macos")]
+pub(crate) fn ui_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
+    let fonts = cpui_render::installed_fonts();
+    let list = winc_config::font_list(current);
+    let (primary, fallbacks) = list
+        .split_first()
+        .map_or((None, &[][..]), |(first, rest)| (Some(*first), rest));
+
+    let (common, others): (Vec<_>, Vec<_>) = fonts.iter().enumerate().partition(|(_, family)| {
+        COMMON_UI_FONTS.contains(&family.name.as_str()) || primary == Some(family.name.as_str())
+    });
+
+    let mut menu = vec![PopupEntry::Item {
+        title: Cow::Borrowed("系统默认"),
+        command: MenuCommand::UiFontDefault,
+        enabled: true,
+        checked: primary.is_none(),
+    }];
+
+    if !common.is_empty() {
+        menu.push(PopupEntry::Separator);
+        menu.extend(common.into_iter().map(|(i, family)| PopupEntry::Item {
+            title: Cow::Owned(family.name.clone()),
+            command: MenuCommand::UiFont(i),
+            enabled: true,
+            checked: primary == Some(family.name.as_str()),
+        }));
+    }
+
+    menu.push(PopupEntry::Separator);
+    if !others.is_empty() {
+        let items = others
+            .into_iter()
+            .map(|(i, family)| PopupEntry::Item {
+                title: Cow::Owned(family.name.clone()),
+                command: MenuCommand::UiFont(i),
+                enabled: true,
+                checked: false,
+            })
+            .collect();
+        menu.push(PopupEntry::Submenu {
+            title: Cow::Borrowed("其他字体"),
+            items,
+        });
+    }
+
+    let index_of = |name: &str| fonts.iter().position(|family| family.name == name);
+    let chosen: Vec<usize> = fallbacks.iter().filter_map(|&name| index_of(name)).collect();
+    let primary_idx = primary.and_then(index_of);
+    let mut fallback_items: Vec<PopupEntry> = chosen
+        .iter()
+        .map(|&i| PopupEntry::Item {
+            title: Cow::Owned(fonts[i].name.clone()),
+            command: MenuCommand::UiFallbackFont(i),
+            enabled: primary.is_some(),
+            checked: true,
+        })
+        .collect();
+    if !fallback_items.is_empty() {
+        fallback_items.push(PopupEntry::Separator);
+    }
+    fallback_items.extend(
+        (0..fonts.len())
+            .filter(|&i| !chosen.contains(&i) && Some(i) != primary_idx)
+            .map(|i| PopupEntry::Item {
+                title: Cow::Owned(fonts[i].name.clone()),
+                command: MenuCommand::UiFallbackFont(i),
+                enabled: primary.is_some(),
+                checked: false,
+            }),
+    );
+    menu.push(PopupEntry::Submenu {
+        title: Cow::Borrowed("后备字体"),
+        items: fallback_items,
+    });
+    menu
+}
+
+/// 选中主界面字体：替换列表首位，保留原有后备字体（若新主字体原本在后备中则移去）。
+pub(crate) fn choose_ui_primary_font(current: Option<&str>, name: &str) -> String {
+    let list = winc_config::font_list(current);
+    let rest = list.into_iter().skip(1).filter(|&n| n != name);
+    let combined: Vec<&str> = std::iter::once(name).chain(rest).collect();
+    combined.join(", ")
+}
+
+/// 切换后备字体：不在列表中时追加到末尾，已在其中时移去；未设置主字体或点中主字体时返回 `None`。
+pub(crate) fn toggle_ui_fallback_font(current: Option<&str>, name: &str) -> Option<String> {
+    let mut list = winc_config::font_list(current);
+    if list.first().is_none_or(|&first| first == name) {
+        return None;
+    }
+    match list.iter().position(|&n| n == name) {
+        Some(at) => {
+            list.remove(at);
+        }
+        None => list.push(name),
+    }
+    Some(list.join(", "))
 }

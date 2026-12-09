@@ -5,18 +5,18 @@
 //! 「恢复默认」链接、Winc 风格按键帽、以及居中图标与点击复制版本号的关于页）。
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
-use winc_config::{CursorStyle, ThemeChoice};
+use winc_config::{Config, CursorStyle, ThemeChoice};
 
 use super::*;
-use crate::app::settings::{Hit, Page, SettingKey, ZOOM_STEPS, is_changed};
+use crate::app::settings::{DEFAULT_FONT_WEIGHT, Hit, Page, SettingKey, ZOOM_STEPS, is_changed};
 use crate::app::{App, Focus};
 use crate::icons::{self, Direction};
 use crate::theme::{
     BUTTON, CODE_FONT, Palette, RADIUS_CARD, RADIUS_ROW, RADIUS_TAB, SETTINGS_BOTTOM,
-    SETTINGS_CONTROL_H, SETTINGS_GROUP_GAP, SETTINGS_H, SETTINGS_HEADER, SETTINGS_INSET,
-    SETTINGS_LOGO, SETTINGS_MARGIN, SETTINGS_NAV_GAP, SETTINGS_NAV_ROW, SETTINGS_NAV_W,
-    SETTINGS_PAD, SETTINGS_ROW, SETTINGS_SEGMENT_W, SETTINGS_STEP_W, SETTINGS_SWITCH_H,
-    SETTINGS_SWITCH_W, SETTINGS_TITLE, SETTINGS_VALUE_W, SETTINGS_W,
+    SETTINGS_CONTROL_H, SETTINGS_GLYPH_PAD, SETTINGS_GROUP_GAP, SETTINGS_H, SETTINGS_HEADER,
+    SETTINGS_INSET, SETTINGS_LOGO, SETTINGS_MARGIN, SETTINGS_NAV_GAP, SETTINGS_NAV_ROW,
+    SETTINGS_NAV_W, SETTINGS_PAD, SETTINGS_ROW, SETTINGS_SEGMENT_W, SETTINGS_STEP_W,
+    SETTINGS_SWITCH_H, SETTINGS_SWITCH_W, SETTINGS_TITLE, SETTINGS_VALUE_W, SETTINGS_W, UI_FONT,
 };
 
 /// 分段控件内滑块与底槽之间的间距（逻辑像素，与 Winc `layout/workspace/sidebar.rs` 一致）。
@@ -29,6 +29,8 @@ const THEME_NAME_H: f32 = 24.0;
 const THUMB_RADIUS: f32 = 6.0;
 /// 快捷键按键帽高度（逻辑像素，与 Winc `view/settings/keys.rs::CHIP_H` 一致）。
 const CHIP_H: f32 = 20.0;
+/// 名称下方还有一行说明文字时的行高（逻辑像素，与 Winc `SETTINGS_ROW_TALL` 一致）。
+const SETTINGS_ROW_TALL: f32 = 54.0;
 
 /// 绘制设置浮层并更新命中列表与最大滚动量。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
@@ -190,32 +192,193 @@ fn draw_heading(app: &App, frame: &mut Frame<'_>, x: f32, y: f32, w: f32, title:
     rect.bottom()
 }
 
-/// 绘制一行左侧标题 + 偏离默认时的「恢复默认」链接。
+/// 返回设置项名称下方的说明文字（参考 Winc `settings.ftl`），无说明时返回 `None`。
+fn setting_desc(key: SettingKey) -> Option<&'static str> {
+    match key {
+        SettingKey::Zoom => Some("整个窗口按同一比例放大或缩小"),
+        SettingKey::CursorStyle => Some("程序未指定形状时使用的光标样式"),
+        SettingKey::CursorBlinking => Some("程序自行设置光标时以程序为准"),
+        SettingKey::Scrollback => Some("终端保留的历史输出行数"),
+        SettingKey::Contrast => Some("自动调整文字颜色以保证可读性"),
+        SettingKey::BoldBright => Some("粗体文字同时使用高亮色"),
+        SettingKey::CopyOnSelect => Some("选中文字后自动复制到剪贴板"),
+        SettingKey::ShellIntegration => Some("按命令分块显示输出，追踪当前目录"),
+        SettingKey::Prompt => Some("替换默认提示符，显示目录、Git 分支和退出状态"),
+        SettingKey::ConfirmClose => Some("关闭仍有程序运行的标签页前先确认"),
+        _ => None,
+    }
+}
+
+/// 返回设置项一行的高度（有说明文字时使用两行高）。
+fn setting_row_height(key: SettingKey) -> f32 {
+    if setting_desc(key).is_some() {
+        SETTINGS_ROW_TALL
+    } else {
+        SETTINGS_ROW
+    }
+}
+
+/// 返回两行高的设置行中，名称所在的行和下方说明所在的行（对齐 Winc `two_lines`）。
+fn two_lines(row: Rect) -> (Rect, Rect) {
+    let top = Rect::new(row.x, row.y + 5.0, row.w, 26.0);
+    let bottom = Rect::new(row.x, top.bottom() - 2.0, row.w, 20.0);
+    (top, bottom)
+}
+
+/// 绘制一行左侧标题、偏离默认时的「恢复默认」链接，以及可选的下方说明文字。
 fn draw_label_with_reset(
     app: &mut App,
     frame: &mut Frame<'_>,
     row: Rect,
     label: &str,
     key: Option<SettingKey>,
+    control_x: f32,
     clip: Rect,
 ) {
     let p = &*app.palette;
-    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, label, p.text, clip);
+    let desc = key.and_then(setting_desc);
+    let (title_rect, desc_rect) = if desc.is_some() {
+        let (top, bottom) = two_lines(row);
+        (top, Some(bottom))
+    } else {
+        (row, None)
+    };
+    let x = row.x + SETTINGS_INSET;
+    let end = ui_text(frame, app, x, title_rect, label, p.text, clip);
     if let Some(key) = key
         && is_changed(&app.config, key)
     {
         let hovered = app.settings.hover == Some(Hit::Reset(key));
         let color = if hovered { p.accent } else { p.text_dim };
         let rx = end + 10.0;
-        let last = ui_text(frame, app, rx, row, "恢复默认", color, clip);
-        let hit = Rect::new(rx - 4.0, row.y, last - rx + 8.0, row.h).intersect(clip);
+        let last = ui_text(frame, app, rx, title_rect, "恢复默认", color, clip);
+        let hit = Rect::new(rx - 4.0, title_rect.y, last - rx + 8.0, title_rect.h).intersect(clip);
         if hit.h > 0.0 && hit.w > 0.0 {
             app.settings.hits.push((hit, Hit::Reset(key)));
         }
     }
+    if let (Some(desc), Some(bottom)) = (desc, desc_rect) {
+        let room = (control_x - 12.0 - x).max(0.0);
+        if room > 8.0 {
+            let shown = truncate_end(frame, desc, app.fonts.ui_small, room);
+            ui_text_small(frame, app, x, bottom, &shown, p.text_muted, clip);
+        }
+    }
 }
 
-/// 绘制外观页：模式与界面缩放组、深色主题网格、浅色主题网格。
+/// 绘制一组设置项：组标题 + 圆角卡片 + 行间分隔线。
+#[allow(clippy::too_many_arguments)]
+fn draw_setting_group(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+    x: f32,
+    w: f32,
+    mut y: f32,
+    title: &str,
+    keys: &[SettingKey],
+) -> f32 {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    y = draw_heading(app, frame, x, y, w, title, clip);
+    let total_h: f32 = keys.iter().map(|&k| setting_row_height(k)).sum();
+    let group = Rect::new(x, y, w, total_h);
+    frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
+    let mut ry = y;
+    for (i, &key) in keys.iter().enumerate() {
+        let h = setting_row_height(key);
+        let row = Rect::new(x, ry, w, h);
+        if i > 0 {
+            draw_separator(frame, p, x, row.y, w, clip);
+        }
+        draw_setting_row(app, frame, row, key, clip);
+        ry += h;
+    }
+    group.bottom()
+}
+
+/// 绘制单个设置项对应的行。
+fn draw_setting_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    key: SettingKey,
+    clip: Rect,
+) {
+    match key {
+        SettingKey::ThemeMode => draw_mode_row(app, frame, row, clip),
+        SettingKey::Zoom => draw_zoom_row(app, frame, row, clip),
+        SettingKey::UiFont => draw_ui_font_row(app, frame, row, clip),
+        SettingKey::UiSize => draw_ui_size_row(app, frame, row, clip),
+        SettingKey::UiFontWeight => draw_ui_font_weight_row(app, frame, row, clip),
+        SettingKey::TermSize => draw_term_size_row(app, frame, row, clip),
+        SettingKey::CursorStyle => draw_cursor_style_row(app, frame, row, clip),
+        SettingKey::CursorBlinking => draw_switch_row(
+            app,
+            frame,
+            row,
+            "光标闪烁",
+            Some(key),
+            app.config.terminal_cursor_blinking != Some(false),
+            Hit::CursorBlinking,
+            clip,
+        ),
+        SettingKey::Scrollback => draw_scrollback_row(app, frame, row, clip),
+        SettingKey::Contrast => draw_contrast_row(app, frame, row, clip),
+        SettingKey::BoldBright => draw_switch_row(
+            app,
+            frame,
+            row,
+            "粗体显示为亮色",
+            Some(key),
+            app.config.terminal_bold_is_bright == Some(true),
+            Hit::BoldBright,
+            clip,
+        ),
+        SettingKey::CopyOnSelect => draw_switch_row(
+            app,
+            frame,
+            row,
+            "选中时复制",
+            Some(key),
+            app.config.terminal_copy_on_select == Some(true),
+            Hit::CopyOnSelect,
+            clip,
+        ),
+        SettingKey::ShellIntegration => draw_switch_row(
+            app,
+            frame,
+            row,
+            "Shell 集成",
+            Some(key),
+            app.config.terminal_shell_integration != Some(false),
+            Hit::ShellIntegration,
+            clip,
+        ),
+        SettingKey::Prompt => draw_switch_row(
+            app,
+            frame,
+            row,
+            "Tinc 提示符",
+            Some(key),
+            app.config.terminal_prompt != Some(false),
+            Hit::Prompt,
+            clip,
+        ),
+        SettingKey::ConfirmClose => draw_switch_row(
+            app,
+            frame,
+            row,
+            "关闭前确认",
+            Some(key),
+            app.config.terminal_confirm_close != Some(false),
+            Hit::ConfirmClose,
+            clip,
+        ),
+    }
+}
+
+/// 绘制外观页：界面组、字体组、深色主题网格、浅色主题网格。
 fn draw_appearance(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -224,20 +387,29 @@ fn draw_appearance(
     w: f32,
     mut y: f32,
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
+    y = draw_setting_group(
+        app,
+        frame,
+        clip,
+        x,
+        w,
+        y,
+        "界面",
+        &[SettingKey::ThemeMode, SettingKey::Zoom],
+    );
+    y += SETTINGS_GROUP_GAP;
 
-    y = draw_heading(app, frame, x, y, w, "界面", clip);
-    let group1 = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
-    frame.rect_clipped(group1, RADIUS_CARD, p.group_bg, clip);
-
-    let row0 = Rect::new(x, y, w, SETTINGS_ROW);
-    draw_mode_row(app, frame, row0, clip);
-    draw_separator(frame, p, x, row0.bottom(), w, clip);
-
-    let row1 = Rect::new(x, row0.bottom(), w, SETTINGS_ROW);
-    draw_zoom_row(app, frame, row1, clip);
-    y = group1.bottom() + SETTINGS_GROUP_GAP;
+    y = draw_setting_group(
+        app,
+        frame,
+        clip,
+        x,
+        w,
+        y,
+        "字体",
+        &[SettingKey::UiFont, SettingKey::UiSize, SettingKey::UiFontWeight],
+    );
+    y += SETTINGS_GROUP_GAP;
 
     y = draw_theme_section(app, frame, clip, x, w, y, "深色主题", true);
     y += SETTINGS_GROUP_GAP;
@@ -248,8 +420,6 @@ fn draw_appearance(
 fn draw_mode_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
-    draw_label_with_reset(app, frame, row, "外观模式", Some(SettingKey::ThemeMode), clip);
-
     let track_w = SETTINGS_SEGMENT_W.iter().sum::<f32>() + SEGMENT_SPACING * 2.0;
     let track = Rect::new(
         row.right() - SETTINGS_INSET - track_w,
@@ -257,6 +427,7 @@ fn draw_mode_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
         track_w,
         SETTINGS_CONTROL_H,
     );
+    draw_label_with_reset(app, frame, row, "模式", Some(SettingKey::ThemeMode), track.x, clip);
     let mode = app.config.theme.unwrap_or(ThemeChoice::Auto);
     let choices = [
         (ThemeChoice::Auto, "跟随系统"),
@@ -311,13 +482,106 @@ fn draw_zoom_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
         app,
         frame,
         row,
-        "界面缩放",
+        "缩放",
         Some(SettingKey::Zoom),
         &format!("{cur}%"),
         at_min,
         at_max,
         Hit::Zoom(false),
         Hit::Zoom(true),
+        clip,
+    );
+}
+
+fn draw_ui_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let ctrl_w = 220.0_f32.min((row.w * 0.48).max(140.0));
+    let rect = Rect::new(
+        row.right() - SETTINGS_INSET + SETTINGS_GLYPH_PAD - ctrl_w,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        ctrl_w,
+        SETTINGS_CONTROL_H,
+    );
+    draw_label_with_reset(app, frame, row, "字体", Some(SettingKey::UiFont), rect.x, clip);
+    if app.settings.hover == Some(Hit::UiFontMenu) {
+        frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
+    }
+
+    let arrow_w = 16.0;
+    let area = Rect::new(
+        rect.x + 10.0,
+        rect.y,
+        (rect.w - 10.0 - SETTINGS_GLYPH_PAD - arrow_w).max(0.0),
+        rect.h,
+    );
+    let configured = app.config.ui_font.as_deref();
+    let list = winc_config::font_list(configured);
+    let (main, more) = match list.split_first() {
+        Some((first, rest)) if !rest.is_empty() => (*first, format!(" +{}", rest.len())),
+        Some((first, _)) => (*first, String::new()),
+        None => ("系统默认", String::new()),
+    };
+    let size = app.fonts.ui;
+    let more_w = frame.measure(Font::ui(size), &more);
+    let room = (area.w - more_w).max(0.0);
+    let shown = if main.contains(['/', '\\']) {
+        ellipsize(frame, main, size, room)
+    } else {
+        truncate_end(frame, main, size, room)
+    };
+    let text_w = frame.measure(Font::ui(size), &shown) + more_w;
+    let tx = area.right() - text_w;
+    let end = ui_text(frame, app, tx, area, &shown, p.text_muted, area.intersect(clip));
+    if !more.is_empty() {
+        ui_text(frame, app, end, area, &more, p.text_dim, area.intersect(clip));
+    }
+
+    let arrows = (
+        rect.right() - SETTINGS_GLYPH_PAD - 3.0,
+        rect.y + rect.h / 2.0,
+    );
+    icons::up_down(frame, arrows, p.text_dim, clip);
+
+    let hit = rect.intersect(clip);
+    if hit.h > 0.0 && hit.w > 0.0 {
+        app.settings.hits.push((hit, Hit::UiFontMenu));
+    }
+}
+
+fn draw_ui_size_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let size = app.config.ui_size.unwrap_or(UI_FONT);
+    let range = Config::UI_SIZE_RANGE;
+    draw_stepper_row(
+        app,
+        frame,
+        row,
+        "字号",
+        Some(SettingKey::UiSize),
+        &format!("{size:.0}"),
+        size <= *range.start(),
+        size >= *range.end(),
+        Hit::UiSize(false),
+        Hit::UiSize(true),
+        clip,
+    );
+}
+
+fn draw_ui_font_weight_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let weight = app.config.ui_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+    let min = *Config::FONT_WEIGHT_RANGE.start() as u16;
+    let max = *Config::FONT_WEIGHT_RANGE.end() as u16;
+    draw_stepper_row(
+        app,
+        frame,
+        row,
+        "字重",
+        Some(SettingKey::UiFontWeight),
+        &format!("{weight}"),
+        weight <= min,
+        weight >= max,
+        Hit::UiFontWeight(false),
+        Hit::UiFontWeight(true),
         clip,
     );
 }
@@ -404,7 +668,7 @@ fn draw_theme_section(
     group.bottom()
 }
 
-/// 终端设置页：外观与光标、显示与缓冲、行为与集成三组。
+/// 终端设置页：字体与光标、显示与缓冲、行为与集成三组。
 fn draw_terminal_page(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -413,99 +677,53 @@ fn draw_terminal_page(
     w: f32,
     mut y: f32,
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-
-    // 组 1：字体与光标。
-    y = draw_heading(app, frame, x, y, w, "字体与光标", clip);
-    let g1 = Rect::new(x, y, w, SETTINGS_ROW * 3.0);
-    frame.rect_clipped(g1, RADIUS_CARD, p.group_bg, clip);
-
-    let r0 = Rect::new(x, y, w, SETTINGS_ROW);
-    draw_term_size_row(app, frame, r0, clip);
-    draw_separator(frame, p, x, r0.bottom(), w, clip);
-
-    let r1 = Rect::new(x, r0.bottom(), w, SETTINGS_ROW);
-    draw_cursor_style_row(app, frame, r1, clip);
-    draw_separator(frame, p, x, r1.bottom(), w, clip);
-
-    let r2 = Rect::new(x, r1.bottom(), w, SETTINGS_ROW);
-    draw_switch_row(
+    y = draw_setting_group(
         app,
         frame,
-        r2,
-        "光标闪烁",
-        Some(SettingKey::CursorBlinking),
-        app.config.terminal_cursor_blinking != Some(false),
-        Hit::CursorBlinking,
         clip,
+        x,
+        w,
+        y,
+        "字体与光标",
+        &[
+            SettingKey::TermSize,
+            SettingKey::CursorStyle,
+            SettingKey::CursorBlinking,
+        ],
     );
-    y = g1.bottom() + SETTINGS_GROUP_GAP;
+    y += SETTINGS_GROUP_GAP;
 
-    // 组 2：显示与缓冲。
-    y = draw_heading(app, frame, x, y, w, "显示与缓冲", clip);
-    let g2 = Rect::new(x, y, w, SETTINGS_ROW * 3.0);
-    frame.rect_clipped(g2, RADIUS_CARD, p.group_bg, clip);
-
-    let r0 = Rect::new(x, y, w, SETTINGS_ROW);
-    draw_scrollback_row(app, frame, r0, clip);
-    draw_separator(frame, p, x, r0.bottom(), w, clip);
-
-    let r1 = Rect::new(x, r0.bottom(), w, SETTINGS_ROW);
-    draw_contrast_row(app, frame, r1, clip);
-    draw_separator(frame, p, x, r1.bottom(), w, clip);
-
-    let r2 = Rect::new(x, r1.bottom(), w, SETTINGS_ROW);
-    draw_switch_row(
+    y = draw_setting_group(
         app,
         frame,
-        r2,
-        "粗体显示为亮色",
-        Some(SettingKey::BoldBright),
-        app.config.terminal_bold_is_bright == Some(true),
-        Hit::BoldBright,
         clip,
+        x,
+        w,
+        y,
+        "显示与缓冲",
+        &[
+            SettingKey::Scrollback,
+            SettingKey::Contrast,
+            SettingKey::BoldBright,
+        ],
     );
-    y = g2.bottom() + SETTINGS_GROUP_GAP;
+    y += SETTINGS_GROUP_GAP;
 
-    // 组 3：行为与集成。
-    y = draw_heading(app, frame, x, y, w, "行为与集成", clip);
-    let switches = [
-        (
-            "选中即复制",
+    draw_setting_group(
+        app,
+        frame,
+        clip,
+        x,
+        w,
+        y,
+        "行为与集成",
+        &[
             SettingKey::CopyOnSelect,
-            app.config.terminal_copy_on_select == Some(true),
-            Hit::CopyOnSelect,
-        ),
-        (
-            "启用 Shell 集成（命令块与目录追踪）",
             SettingKey::ShellIntegration,
-            app.config.terminal_shell_integration != Some(false),
-            Hit::ShellIntegration,
-        ),
-        (
-            "启用内置提示符样式",
             SettingKey::Prompt,
-            app.config.terminal_prompt != Some(false),
-            Hit::Prompt,
-        ),
-        (
-            "关闭运行中的终端前确认",
             SettingKey::ConfirmClose,
-            app.config.terminal_confirm_close != Some(false),
-            Hit::ConfirmClose,
-        ),
-    ];
-    let g3 = Rect::new(x, y, w, SETTINGS_ROW * switches.len() as f32);
-    frame.rect_clipped(g3, RADIUS_CARD, p.group_bg, clip);
-    for (i, (label, key, on, hit)) in switches.into_iter().enumerate() {
-        let row = Rect::new(x, y + i as f32 * SETTINGS_ROW, w, SETTINGS_ROW);
-        if i > 0 {
-            draw_separator(frame, p, x, row.y, w, clip);
-        }
-        draw_switch_row(app, frame, row, label, Some(key), on, hit, clip);
-    }
-    g3.bottom()
+        ],
+    )
 }
 
 #[cfg(target_os = "macos")]
@@ -643,7 +861,7 @@ fn draw_term_size_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rec
         app,
         frame,
         row,
-        "终端字号",
+        "字号",
         Some(SettingKey::TermSize),
         &format!("{size:.0}"),
         size <= 8.0,
@@ -657,14 +875,6 @@ fn draw_term_size_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rec
 fn draw_cursor_style_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
-    draw_label_with_reset(
-        app,
-        frame,
-        row,
-        "光标形状",
-        Some(SettingKey::CursorStyle),
-        clip,
-    );
     let styles = [
         (CursorStyle::Block, "方块", 44.0),
         (CursorStyle::Line, "竖线", 44.0),
@@ -676,6 +886,15 @@ fn draw_cursor_style_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: 
         row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
         track_w,
         SETTINGS_CONTROL_H,
+    );
+    draw_label_with_reset(
+        app,
+        frame,
+        row,
+        "光标样式",
+        Some(SettingKey::CursorStyle),
+        track.x,
+        clip,
     );
     let current = app.config.terminal_cursor_style.unwrap_or(CursorStyle::Block);
     let seg_at = |i: usize| {
@@ -724,7 +943,7 @@ fn draw_scrollback_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
         app,
         frame,
         row,
-        "回滚缓冲行数",
+        "回滚行数",
         Some(SettingKey::Scrollback),
         &format!("{lines}"),
         lines <= 1_000,
@@ -741,7 +960,7 @@ fn draw_contrast_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect
         app,
         frame,
         row,
-        "最低对比度保护",
+        "最低对比度",
         Some(SettingKey::Contrast),
         &format!("{contrast:.1}"),
         contrast <= 0.0,
@@ -792,9 +1011,9 @@ fn draw_shortcuts_page(
         (
             "显示与设置",
             &[
-                ("放大终端字号", &[m, "+"]),
-                ("缩小终端字号", &[m, "-"]),
-                ("重置终端字号", &[m, "0"]),
+                ("放大", &[m, "+"]),
+                ("缩小", &[m, "-"]),
+                ("实际大小", &[m, "0"]),
                 ("打开设置", &[m, ","]),
             ],
         ),
@@ -910,31 +1129,17 @@ fn draw_about_page(
 
     // 简介卡片。
     let card_y = ver_area.bottom() + 20.0;
-    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 2.0);
+    let info = Rect::new(x, card_y, w, SETTINGS_ROW);
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
-    ui_text(frame, app, r0.x + SETTINGS_INSET, r0, "配置文件", p.text, clip);
-    let cfg_label = "与 Winc 共用 config.json";
-    let cw = frame.measure(Font::ui(app.fonts.ui), cfg_label);
-    ui_text(
-        frame,
-        app,
-        r0.right() - SETTINGS_INSET - cw,
-        r0,
-        cfg_label,
-        p.text_muted,
-        clip,
-    );
-    draw_separator(frame, p, x, r0.bottom(), w, clip);
-    let r1 = Rect::new(x, r0.bottom(), w, SETTINGS_ROW);
-    ui_text(frame, app, r1.x + SETTINGS_INSET, r1, "架构", p.text, clip);
+    ui_text(frame, app, r0.x + SETTINGS_INSET, r0, "架构", p.text, clip);
     let arch_label = "独立纯本地终端（复用 Winc 终端引擎与主题）";
     let aw = frame.measure(Font::ui(app.fonts.ui), arch_label);
     ui_text(
         frame,
         app,
-        r1.right() - SETTINGS_INSET - aw,
-        r1,
+        r0.right() - SETTINGS_INSET - aw,
+        r0,
         arch_label,
         p.text_muted,
         clip,
@@ -1188,121 +1393,64 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
     out
 }
 
-/// 左侧搜索框有文字时，跨页面过滤并直接展示匹配的设置项。
+/// 左侧搜索框有文字时，跨页面过滤并按所属页面分组展示匹配的设置项（对齐 Winc）。
 fn draw_search_results(
     app: &mut App,
     frame: &mut Frame<'_>,
     clip: Rect,
     x: f32,
     w: f32,
-    y: f32,
+    mut y: f32,
 ) -> f32 {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let q = app.settings.search.text().trim().to_lowercase();
-    let all: [(&str, &str, SettingKey); 12] = [
-        ("外观模式", "appearance theme dark light auto 浅色 深色 跟随系统", SettingKey::ThemeMode),
-        ("界面缩放", "zoom scale 缩放 比例", SettingKey::Zoom),
-        ("终端字号", "font size terminal 字体 大小", SettingKey::TermSize),
-        ("光标形状", "cursor style block line underline 方块 竖线 下划线", SettingKey::CursorStyle),
-        ("光标闪烁", "cursor blinking 闪烁", SettingKey::CursorBlinking),
-        ("回滚缓冲行数", "scrollback history 历史 回滚", SettingKey::Scrollback),
-        ("最低对比度保护", "contrast minimum 对比度 可读性", SettingKey::Contrast),
-        ("粗体显示为亮色", "bold bright ansi 粗体 亮色", SettingKey::BoldBright),
-        ("选中即复制", "copy select clipboard 复制 剪贴板", SettingKey::CopyOnSelect),
-        ("启用 Shell 集成（命令块与目录追踪）", "shell integration block 命令块 目录", SettingKey::ShellIntegration),
-        ("启用内置提示符样式", "prompt 提示符", SettingKey::Prompt),
-        ("关闭运行中的终端前确认", "confirm close 关闭 确认", SettingKey::ConfirmClose),
+    let all: [(Page, &str, &str, SettingKey); 15] = [
+        (Page::Appearance, "模式", "appearance theme dark light auto 外观 浅色 深色 跟随系统", SettingKey::ThemeMode),
+        (Page::Appearance, "缩放", "zoom scale 界面 缩放 比例", SettingKey::Zoom),
+        (Page::Appearance, "字体", "ui font family appearance 界面 字体 后备", SettingKey::UiFont),
+        (Page::Appearance, "字号", "ui font size appearance 界面 字体 大小 字号", SettingKey::UiSize),
+        (Page::Appearance, "字重", "ui font weight appearance 界面 字体 粗细 字重", SettingKey::UiFontWeight),
+        (Page::Terminal, "字号", "font size terminal 终端 字体 大小 字号", SettingKey::TermSize),
+        (Page::Terminal, "光标样式", "cursor style block line underline 形状 方块 竖线 下划线", SettingKey::CursorStyle),
+        (Page::Terminal, "光标闪烁", "cursor blinking 闪烁", SettingKey::CursorBlinking),
+        (Page::Terminal, "回滚行数", "scrollback history 缓冲 历史 回滚", SettingKey::Scrollback),
+        (Page::Terminal, "最低对比度", "contrast minimum 保护 对比度 可读性", SettingKey::Contrast),
+        (Page::Terminal, "粗体显示为亮色", "bold bright ansi 粗体 亮色", SettingKey::BoldBright),
+        (Page::Terminal, "选中时复制", "copy select clipboard 选中即复制 复制 剪贴板", SettingKey::CopyOnSelect),
+        (Page::Terminal, "Shell 集成", "shell integration block 命令块 目录", SettingKey::ShellIntegration),
+        (Page::Terminal, "Tinc 提示符", "prompt 内置 提示符", SettingKey::Prompt),
+        (Page::Terminal, "关闭前确认", "confirm close 关闭 确认", SettingKey::ConfirmClose),
     ];
-    let matched: Vec<SettingKey> = all
-        .into_iter()
-        .filter(|(label, kw, _)| label.to_lowercase().contains(&q) || kw.contains(&q))
-        .map(|(_, _, key)| key)
-        .collect();
+    let matches = |label: &str, kw: &str, key: SettingKey| -> bool {
+        label.to_lowercase().contains(&q)
+            || kw.contains(&q)
+            || setting_desc(key).is_some_and(|d| d.to_lowercase().contains(&q))
+    };
 
-    if matched.is_empty() {
+    let mut drew_any = false;
+    for page in [Page::Appearance, Page::Terminal] {
+        let keys: Vec<SettingKey> = all
+            .into_iter()
+            .filter(|&(pg, label, kw, key)| pg == page && matches(label, kw, key))
+            .map(|(_, _, _, key)| key)
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        if drew_any {
+            y += SETTINGS_GROUP_GAP;
+        }
+        y = draw_setting_group(app, frame, clip, x, w, y, page.title(), &keys);
+        drew_any = true;
+    }
+
+    if !drew_any {
         let row = Rect::new(x + SETTINGS_INSET, y, w - SETTINGS_INSET, SETTINGS_ROW);
-        ui_text(frame, app, row.x, row, "没有匹配的设置项", p.text_muted, clip);
+        ui_text(frame, app, row.x, row, "未找到匹配的设置", p.text_muted, clip);
         return row.bottom();
     }
-
-    let group = Rect::new(x, y, w, SETTINGS_ROW * matched.len() as f32);
-    frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
-    for (i, key) in matched.into_iter().enumerate() {
-        let row = Rect::new(x, y + i as f32 * SETTINGS_ROW, w, SETTINGS_ROW);
-        if i > 0 {
-            draw_separator(frame, p, x, row.y, w, clip);
-        }
-        match key {
-            SettingKey::ThemeMode => draw_mode_row(app, frame, row, clip),
-            SettingKey::Zoom => draw_zoom_row(app, frame, row, clip),
-            SettingKey::TermSize => draw_term_size_row(app, frame, row, clip),
-            SettingKey::CursorStyle => draw_cursor_style_row(app, frame, row, clip),
-            SettingKey::CursorBlinking => draw_switch_row(
-                app,
-                frame,
-                row,
-                "光标闪烁",
-                Some(key),
-                app.config.terminal_cursor_blinking != Some(false),
-                Hit::CursorBlinking,
-                clip,
-            ),
-            SettingKey::Scrollback => draw_scrollback_row(app, frame, row, clip),
-            SettingKey::Contrast => draw_contrast_row(app, frame, row, clip),
-            SettingKey::BoldBright => draw_switch_row(
-                app,
-                frame,
-                row,
-                "粗体显示为亮色",
-                Some(key),
-                app.config.terminal_bold_is_bright == Some(true),
-                Hit::BoldBright,
-                clip,
-            ),
-            SettingKey::CopyOnSelect => draw_switch_row(
-                app,
-                frame,
-                row,
-                "选中即复制",
-                Some(key),
-                app.config.terminal_copy_on_select == Some(true),
-                Hit::CopyOnSelect,
-                clip,
-            ),
-            SettingKey::ShellIntegration => draw_switch_row(
-                app,
-                frame,
-                row,
-                "启用 Shell 集成（命令块与目录追踪）",
-                Some(key),
-                app.config.terminal_shell_integration != Some(false),
-                Hit::ShellIntegration,
-                clip,
-            ),
-            SettingKey::Prompt => draw_switch_row(
-                app,
-                frame,
-                row,
-                "启用内置提示符样式",
-                Some(key),
-                app.config.terminal_prompt != Some(false),
-                Hit::Prompt,
-                clip,
-            ),
-            SettingKey::ConfirmClose => draw_switch_row(
-                app,
-                frame,
-                row,
-                "关闭运行中的终端前确认",
-                Some(key),
-                app.config.terminal_confirm_close != Some(false),
-                Hit::ConfirmClose,
-                clip,
-            ),
-        }
-    }
-    group.bottom()
+    y
 }
 
 fn draw_separator(frame: &mut Frame<'_>, p: &Palette, x: f32, y: f32, w: f32, clip: Rect) {
@@ -1331,8 +1479,6 @@ fn draw_stepper_row(
 ) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
-    draw_label_with_reset(app, frame, row, label, key, clip);
-
     let val_w = frame
         .measure(Font::ui(app.fonts.ui), value)
         .max(SETTINGS_VALUE_W)
@@ -1350,6 +1496,7 @@ fn draw_stepper_row(
         SETTINGS_STEP_W,
         SETTINGS_CONTROL_H,
     );
+    draw_label_with_reset(app, frame, row, label, key, dec_rect.x, clip);
 
     for (rect, hit, enabled, is_plus) in [
         (dec_rect, dec, !at_min, false),
@@ -1394,14 +1541,13 @@ fn draw_switch_row(
 ) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
-    draw_label_with_reset(app, frame, row, label, key, clip);
-
     let track = Rect::new(
         row.right() - SETTINGS_INSET - SETTINGS_SWITCH_W,
         row.y + (row.h - SETTINGS_SWITCH_H) / 2.0,
         SETTINGS_SWITCH_W,
         SETTINGS_SWITCH_H,
     );
+    draw_label_with_reset(app, frame, row, label, key, track.x, clip);
     controls::switch(frame, p, track, if on { 1.0 } else { 0.0 }, clip);
     let hit_rect = track.inset(-4.0, -4.0).intersect(clip);
     if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
