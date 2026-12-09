@@ -337,6 +337,45 @@ pub fn set_default_terminal(make_default: bool) -> bool {
     ok
 }
 
+/// 发送一条 macOS 原生桌面通知（在后台线程异步调用 `osascript`，开发态与 `.app` 均安全可用）。
+pub fn post_notification(title: &str, subtitle: &str, body: &str) {
+    let title = sanitize_applescript(if title.trim().is_empty() { "Tinc" } else { title }, 120);
+    let subtitle = sanitize_applescript(subtitle, 120);
+    let body = sanitize_applescript(body, 240);
+    let script = if subtitle.is_empty() {
+        format!("display notification \"{body}\" with title \"{title}\"")
+    } else {
+        format!("display notification \"{body}\" with title \"{title}\" subtitle \"{subtitle}\"")
+    };
+    let _ = std::thread::Builder::new()
+        .name("tinc-notify".to_owned())
+        .spawn(move || {
+            let _ = std::process::Command::new("osascript")
+                .args(["-e", &script])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        });
+}
+
+fn sanitize_applescript(input: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    for ch in input.chars().take(max_chars) {
+        if ch.is_control() {
+            if matches!(ch, '\n' | '\r' | '\t') {
+                out.push(' ');
+            }
+            continue;
+        }
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            c => out.push(c),
+        }
+    }
+    out.trim().to_owned()
+}
+
 /// 安装 macOS 原生菜单栏、程序坞菜单及无窗口点击 Dock 重开处理。
 ///
 /// 应在事件循环启动后（`resumed` 内）调用一次；重复调用会被忽略。
