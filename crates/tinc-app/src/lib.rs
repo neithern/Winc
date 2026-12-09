@@ -14,6 +14,8 @@ pub mod ipc;
 pub mod macos;
 /// 跨平台菜单命令定义。
 pub mod menu;
+/// 独立配置、会话状态、主题与 Shell 集成目录路径。
+pub mod paths;
 /// 多窗口事件循环与独立主窗口壳。
 pub mod shell;
 /// 命令行入口安装与卸载（`/usr/local/bin/tinc`）。
