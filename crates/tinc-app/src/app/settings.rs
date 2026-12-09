@@ -110,6 +110,9 @@ pub(crate) enum Hit {
     ConfirmClose,
     /// 将某项设置恢复默认。
     Reset(SettingKey),
+    /// 切换是否将 Tinc 设为 macOS 默认终端。
+    #[cfg(target_os = "macos")]
+    ToggleDefaultTerminal,
     /// 「关于」页点击版本号复制到剪贴板。
     CopyVersion,
     /// 卡片主体（吞掉点击避免穿透关闭）。
@@ -125,6 +128,9 @@ pub(crate) enum HitEffect {
     ConfigChanged,
     /// 点击了左侧搜索框，需要将焦点切到 `Focus::SettingsSearch`。
     FocusSearch,
+    /// 点击了「设为默认终端 / 恢复系统终端」。
+    #[cfg(target_os = "macos")]
+    ToggleDefaultTerminal,
     /// 点击了版本号，需要复制版本信息到剪贴板。
     CopyVersion,
 }
@@ -150,6 +156,9 @@ pub(crate) struct SettingsUi {
     pub version_copied: bool,
     /// 「关于」页图标逐层出现动画的起始时刻。
     pub about_logo_at: Option<Instant>,
+    /// Tinc 当前是否为 macOS 系统默认终端。
+    #[cfg(target_os = "macos")]
+    pub default_terminal: bool,
 }
 
 impl Default for SettingsUi {
@@ -164,6 +173,8 @@ impl Default for SettingsUi {
             hits: Vec::new(),
             version_copied: false,
             about_logo_at: None,
+            #[cfg(target_os = "macos")]
+            default_terminal: false,
         }
     }
 }
@@ -176,6 +187,10 @@ impl SettingsUi {
         self.hover = None;
         self.version_copied = false;
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
+        #[cfg(target_os = "macos")]
+        {
+            self.default_terminal = crate::macos::is_default_terminal();
+        }
     }
 
     /// 关闭设置浮层。
@@ -375,6 +390,8 @@ pub(crate) fn apply_hit(
             }
             HitEffect::ConfigChanged
         }
+        #[cfg(target_os = "macos")]
+        Hit::ToggleDefaultTerminal => HitEffect::ToggleDefaultTerminal,
         Hit::CopyVersion => {
             ui.version_copied = true;
             HitEffect::CopyVersion
