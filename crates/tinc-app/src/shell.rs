@@ -1,6 +1,6 @@
 //! 独立多窗口事件循环（基于 `winit` 的 `ApplicationHandler`）。
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use cpui_render::FontSystem;
 use winc_config::{Config, WindowFrame};
@@ -12,6 +12,7 @@ use winit::window::{Window, WindowId};
 
 use crate::app::state::{DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, TincState};
 use crate::app::{OpenTarget, TincApp, build_font_set};
+use crate::ipc::IpcRequest;
 use crate::menu::MenuCommand;
 use crate::theme::Themes;
 
@@ -29,6 +30,8 @@ pub enum TincEvent {
     ConfigChanged(u32),
     /// 顶部菜单栏或右键菜单触发的命令。
     MenuCommand(MenuCommand),
+    /// 本地 Unix Socket IPC 控制请求（供 `tinc` CLI 与 AI Agent 使用）。
+    Ipc(IpcRequest, mpsc::Sender<String>),
     /// macOS 字符面板（表情与符号）等在按键外提交的原生文字。
     #[cfg(target_os = "macos")]
     NativeText(u32, String),
@@ -174,6 +177,7 @@ impl TincShell {
         };
         let (width, height, position, maximized) = place_window(frame, event_loop);
         let mut app = TincApp::new(
+            key,
             self.config.clone(),
             Arc::clone(&self.themes),
             font_system,
@@ -261,6 +265,100 @@ impl TincShell {
             event_loop.exit();
         }
     }
+
+    fn handle_ipc(&mut self, req: IpcRequest, event_loop: &ActiveEventLoop) -> String {
+        match req {
+            IpcRequest::List => {
+                let mut panes = Vec::new();
+                for slot in &self.windows {
+                    let focused = self.focused_key == Some(slot.key);
+                    panes.extend(slot.app.ipc_panes_json(slot.key, focused));
+                }
+                format!(r#"{{"ok":true,"panes":[{}]}}"#, panes.join(","))
+            }
+            IpcRequest::New { cwd, cmd } => {
+                if self.windows.is_empty() {
+                    self.spawn_window(event_loop);
+                }
+                let Some(app) = self.target_window_mut() else {
+                    return crate::ipc::json_error("无可用窗口");
+                };
+                let pane = app.ipc_new_tab(cwd.as_deref(), cmd.as_deref());
+                format!(r#"{{"ok":true,"pane":{pane}}}"#)
+            }
+            IpcRequest::Split { pane, cwd, cmd } => {
+                let target = if let Some(id) = pane {
+                    self.windows
+                        .iter_mut()
+                        .find(|s| s.app.ipc_has_pane(id))
+                        .map(|s| &mut s.app)
+                } else {
+                    self.target_window_mut()
+                };
+                let Some(app) = target else {
+                    return crate::ipc::json_error("未找到目标窗格");
+                };
+                match app.ipc_split_pane(pane, cwd.as_deref(), cmd.as_deref()) {
+                    Ok(new_id) => format!(r#"{{"ok":true,"pane":{new_id}}}"#),
+                    Err(err) => crate::ipc::json_error(&err),
+                }
+            }
+            IpcRequest::Send { pane, text, enter } => {
+                let target = if let Some(id) = pane {
+                    self.windows
+                        .iter_mut()
+                        .find(|s| s.app.ipc_has_pane(id))
+                        .map(|s| &mut s.app)
+                } else {
+                    self.target_window_mut()
+                };
+                let Some(app) = target else {
+                    return crate::ipc::json_error("未找到目标窗格");
+                };
+                match app.ipc_send_input(pane, &text, enter) {
+                    Ok(id) => format!(r#"{{"ok":true,"pane":{id}}}"#),
+                    Err(err) => crate::ipc::json_error(&err),
+                }
+            }
+            IpcRequest::Capture { pane, lines } => {
+                let target = if let Some(id) = pane {
+                    self.windows
+                        .iter()
+                        .find(|s| s.app.ipc_has_pane(id))
+                        .map(|s| &s.app)
+                } else if let Some(key) = self.focused_key {
+                    self.windows
+                        .iter()
+                        .find(|s| s.key == key)
+                        .or_else(|| self.windows.first())
+                        .map(|s| &s.app)
+                } else {
+                    self.windows.first().map(|s| &s.app)
+                };
+                let Some(app) = target else {
+                    return crate::ipc::json_error("未找到目标窗格");
+                };
+                match app.ipc_capture(pane, lines) {
+                    Ok((id, text)) => format!(
+                        r#"{{"ok":true,"pane":{id},"text":{}}}"#,
+                        crate::ipc::json_string(&text)
+                    ),
+                    Err(err) => crate::ipc::json_error(&err),
+                }
+            }
+            IpcRequest::Focus { pane } => {
+                let Some(pos) = self.windows.iter().position(|s| s.app.ipc_has_pane(pane)) else {
+                    return crate::ipc::json_error("未找到目标窗格");
+                };
+                let key = self.windows[pos].key;
+                self.focused_key = Some(key);
+                match self.windows[pos].app.ipc_focus_pane(pane) {
+                    Ok(()) => format!(r#"{{"ok":true,"pane":{pane}}}"#),
+                    Err(err) => crate::ipc::json_error(&err),
+                }
+            }
+        }
+    }
 }
 
 impl ApplicationHandler<TincEvent> for TincShell {
@@ -301,6 +399,10 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     }
                 }
             },
+            TincEvent::Ipc(req, reply) => {
+                let resp = self.handle_ipc(req, event_loop);
+                let _ = reply.send(resp);
+            }
             #[cfg(target_os = "macos")]
             TincEvent::NativeText(key, text) => {
                 if let Some(slot) = self.windows.iter_mut().find(|s| s.key == key) {
@@ -432,6 +534,12 @@ pub fn run() {
             let _ = proxy.send_event(TincEvent::OpenTargets(targets));
         });
     }
+    let _ipc_guard = crate::ipc::start_server({
+        let proxy = event_loop.create_proxy();
+        move |req, reply| {
+            let _ = proxy.send_event(TincEvent::Ipc(req, reply));
+        }
+    });
     let mut shell = TincShell::new(event_loop.create_proxy(), config, themes);
     if let Err(err) = event_loop.run_app(&mut shell) {
         eprintln!("tinc: 事件循环异常退出：{err}");
