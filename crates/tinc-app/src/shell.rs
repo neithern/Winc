@@ -267,13 +267,23 @@ impl TincShell {
     }
 
     fn drop_closed(&mut self, event_loop: &ActiveEventLoop) {
+        let mut any_closing = false;
         for slot in &mut self.windows {
             if slot.app.should_close {
+                any_closing = true;
                 slot.app.save_state();
+                // 先释放挂载在 NSView 上的渲染器，再隐藏窗口，避免析构顺序倒置与
+                // `windowShouldClose:` 栈帧内直接释放 NSWindow 触发 NSThemeFrame 崩溃。
+                slot.app.renderer = None;
+                if let Some(window) = &slot.app.window {
+                    window.set_visible(false);
+                }
             }
         }
-        self.windows.retain(|slot| !slot.app.should_close);
-        if self.windows.is_empty() {
+        if !any_closing {
+            return;
+        }
+        if self.windows.iter().all(|slot| slot.app.should_close) {
             event_loop.exit();
         }
     }
@@ -553,6 +563,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
             self.focused_key = Some(key);
         }
         let app = &mut self.windows[pos].app;
+        if app.should_close {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => {
                 app.request_close_window();
@@ -613,6 +626,15 @@ impl ApplicationHandler<TincEvent> for TincShell {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // 在 window_event 完全返回 AppKit 后再真正释放已关闭窗口，避免在
+        // `windowShouldClose:` 回调栈内析构 NSWindow / NSThemeFrame。
+        if self.windows.iter().any(|slot| slot.app.should_close) {
+            self.windows.retain(|slot| !slot.app.should_close);
+            if self.windows.is_empty() {
+                event_loop.exit();
+                return;
+            }
+        }
         let wake = self
             .windows
             .iter_mut()
