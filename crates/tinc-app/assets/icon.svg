@@ -1,0 +1,156 @@
+<svg
+  xmlns="http://www.w3.org/2000/svg"
+  width="1024"
+  height="1024"
+  viewBox="0 0 1024 1024"
+  fill="none"
+>
+  <title>Tinc App Logo</title>
+
+  <defs>
+    <!-- 深石板黑底板 -->
+    <linearGradient
+      id="background"
+      x1="190" y1="52"
+      x2="805" y2="970"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop offset="0" stop-color="#222E42"/>
+      <stop offset="0.38" stop-color="#141C2B"/>
+      <stop offset="0.72" stop-color="#0C121D"/>
+      <stop offset="1" stop-color="#070B12"/>
+    </linearGradient>
+
+    <radialGradient
+      id="tealGlow"
+      cx="0" cy="0" r="1"
+      gradientUnits="userSpaceOnUse"
+      gradientTransform="translate(560 460) rotate(90) scale(520 600)"
+    >
+      <stop stop-color="#14B8A6" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#14B8A6" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- 提示符尖角正面 -->
+    <linearGradient
+      id="promptTop"
+      x1="270" y1="300"
+      x2="510" y2="540"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.55" stop-color="#F1F5F9"/>
+      <stop offset="1" stop-color="#CBD5E1"/>
+    </linearGradient>
+
+    <!-- 提示符下半折面 -->
+    <linearGradient
+      id="promptBottom"
+      x1="280" y1="500"
+      x2="495" y2="710"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop offset="0" stop-color="#CBD5E1"/>
+      <stop offset="0.45" stop-color="#E2E8F0"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+
+    <!-- 光标横条 -->
+    <linearGradient
+      id="cursorBar"
+      x1="520" y1="610"
+      x2="770" y2="690"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop offset="0" stop-color="#5EEAD4"/>
+      <stop offset="0.5" stop-color="#2DD4BF"/>
+      <stop offset="1" stop-color="#0D9488"/>
+    </linearGradient>
+
+    <!-- 右上角圆点 -->
+    <linearGradient
+      id="dot"
+      x1="740" y1="240"
+      x2="810" y2="336"
+      gradientUnits="userSpaceOnUse"
+    >
+      <stop offset="0" stop-color="#5EEAD4"/>
+      <stop offset="0.5" stop-color="#2DD4BF"/>
+      <stop offset="1" stop-color="#14B8A6"/>
+    </linearGradient>
+
+    <path
+      id="chevronShape"
+      d="
+        M 262 316
+        C 284 294, 320 294, 342 316
+        L 500 474
+        C 521 495, 521 529, 500 550
+        L 342 708
+        C 320 730, 284 730, 262 708
+        C 240 686, 240 650, 262 628
+        L 378 512
+        L 262 396
+        C 240 374, 240 338, 262 316
+        Z
+      "
+    />
+
+    <clipPath id="chevronClip">
+      <use href="#chevronShape"/>
+    </clipPath>
+  </defs>
+
+  <!-- 四周透明 -->
+  <rect
+    x="52"
+    y="52"
+    width="920"
+    height="918"
+    rx="222"
+    fill="url(#background)"
+  />
+
+  <rect
+    x="52"
+    y="52"
+    width="920"
+    height="918"
+    rx="222"
+    fill="url(#tealGlow)"
+  />
+
+  <!-- 提示符轮廓与折面 -->
+  <use href="#chevronShape" fill="url(#promptTop)"/>
+
+  <g clip-path="url(#chevronClip)">
+    <path
+      d="
+        M 378 512
+        L 525 512
+        L 525 740
+        L 230 740
+        Z
+      "
+      fill="url(#promptBottom)"
+    />
+  </g>
+
+  <!-- 终端光标下划线 -->
+  <rect
+    x="520"
+    y="618"
+    width="246"
+    height="86"
+    rx="43"
+    fill="url(#cursorBar)"
+  />
+
+  <!-- 右上角圆点（呼应 Winc 图标） -->
+  <circle
+    cx="774"
+    cy="296"
+    r="50"
+    fill="url(#dot)"
+  />
+</svg>
