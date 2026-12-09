@@ -113,6 +113,9 @@ pub(crate) enum Hit {
     /// 切换是否将 Tinc 设为 macOS 默认终端。
     #[cfg(target_os = "macos")]
     ToggleDefaultTerminal,
+    /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口。
+    #[cfg(target_os = "macos")]
+    ToggleShellCommand,
     /// 「关于」页点击版本号复制到剪贴板。
     CopyVersion,
     /// 卡片主体（吞掉点击避免穿透关闭）。
@@ -131,6 +134,9 @@ pub(crate) enum HitEffect {
     /// 点击了「设为默认终端 / 恢复系统终端」。
     #[cfg(target_os = "macos")]
     ToggleDefaultTerminal,
+    /// 点击了「安装 / 更新 / 卸载 tinc 命令」。
+    #[cfg(target_os = "macos")]
+    ToggleShellCommand,
     /// 点击了版本号，需要复制版本信息到剪贴板。
     CopyVersion,
 }
@@ -159,6 +165,15 @@ pub(crate) struct SettingsUi {
     /// Tinc 当前是否为 macOS 系统默认终端。
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
+    /// `/usr/local/bin/tinc` 当前的安装状态。
+    #[cfg(target_os = "macos")]
+    pub shell_command_status: crate::shell_command::InstallStatus,
+    /// 是否正在等待 macOS 管理员授权完成安装或卸载。
+    #[cfg(target_os = "macos")]
+    pub shell_command_busy: bool,
+    /// 最近一次安装或卸载命令行入口的简短提示（文案，是否错误）。
+    #[cfg(target_os = "macos")]
+    pub shell_command_notice: Option<(String, bool)>,
 }
 
 impl Default for SettingsUi {
@@ -175,6 +190,12 @@ impl Default for SettingsUi {
             about_logo_at: None,
             #[cfg(target_os = "macos")]
             default_terminal: false,
+            #[cfg(target_os = "macos")]
+            shell_command_status: crate::shell_command::InstallStatus::NotInstalled,
+            #[cfg(target_os = "macos")]
+            shell_command_busy: false,
+            #[cfg(target_os = "macos")]
+            shell_command_notice: None,
         }
     }
 }
@@ -190,6 +211,10 @@ impl SettingsUi {
         #[cfg(target_os = "macos")]
         {
             self.default_terminal = crate::macos::is_default_terminal();
+            self.shell_command_status = crate::shell_command::current_status();
+            if !self.shell_command_busy {
+                self.shell_command_notice = None;
+            }
         }
     }
 
@@ -278,6 +303,14 @@ pub(crate) fn apply_hit(
                 ui.scroll = 0.0;
                 ui.version_copied = false;
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
+                #[cfg(target_os = "macos")]
+                if page == Page::About {
+                    ui.default_terminal = crate::macos::is_default_terminal();
+                    ui.shell_command_status = crate::shell_command::current_status();
+                    if !ui.shell_command_busy {
+                        ui.shell_command_notice = None;
+                    }
+                }
             }
             HitEffect::None
         }
@@ -392,6 +425,8 @@ pub(crate) fn apply_hit(
         }
         #[cfg(target_os = "macos")]
         Hit::ToggleDefaultTerminal => HitEffect::ToggleDefaultTerminal,
+        #[cfg(target_os = "macos")]
+        Hit::ToggleShellCommand => HitEffect::ToggleShellCommand,
         Hit::CopyVersion => {
             ui.version_copied = true;
             HitEffect::CopyVersion
