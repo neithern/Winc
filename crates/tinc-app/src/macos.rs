@@ -575,16 +575,14 @@ unsafe fn populate_popup_menu(
     }
 }
 
-/// 弹出原生 macOS 确认框，防止在未开启括号粘贴模式时误执行多行粘贴内容。
-pub fn confirm_paste(lines: usize) -> bool {
-    let Some(title) = ns_string("确认粘贴多行内容？") else {
-        return true;
-    };
-    let body = format!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。");
-    let Some(info) = ns_string(&body) else {
-        return true;
-    };
-    let (Some(ok), Some(cancel)) = (ns_string("粘贴"), ns_string("取消")) else {
+/// 弹出原生 macOS 确认框，返回用户是否点击了主操作按钮。
+fn run_confirm_alert(title: &str, detail: &str, ok_label: &str, cancel_label: &str) -> bool {
+    let (Some(title), Some(info), Some(ok), Some(cancel)) = (
+        ns_string(title),
+        ns_string(detail),
+        ns_string(ok_label),
+        ns_string(cancel_label),
+    ) else {
         return true;
     };
     // SAFETY: 主线程调用 AppKit `NSAlert` 公开 API；`NSAlertFirstButtonReturn == 1000`。
@@ -597,6 +595,44 @@ pub fn confirm_paste(lines: usize) -> bool {
         let _: *mut AnyObject = msg_send![&*alert, addButtonWithTitle: &*cancel];
         let response: isize = msg_send![&*alert, runModal];
         response == 1000
+    }
+}
+
+/// 弹出原生 macOS 确认框，防止在未开启括号粘贴模式时误执行多行粘贴内容。
+pub fn confirm_paste(lines: usize) -> bool {
+    let body = format!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。");
+    run_confirm_alert("确认粘贴多行内容？", &body, "粘贴", "取消")
+}
+
+/// 弹出原生 macOS 确认框，用于关闭仍有程序运行的终端标签页或窗口前的二次确认。
+pub fn confirm_close(title: &str, detail: &str, action: &str) -> bool {
+    run_confirm_alert(title, detail, action, winc_i18n::t!("common-cancel"))
+}
+
+/// 弹出原生 macOS 目录选择器，返回用户选择的本地目录路径。
+pub fn pick_folder(initial: Option<&Path>) -> Option<PathBuf> {
+    // SAFETY: 主线程调用 AppKit `NSOpenPanel` 公开 API；`NSModalResponseOK == 1`。
+    unsafe {
+        let panel: *mut AnyObject = msg_send![class!(NSOpenPanel), openPanel];
+        let panel = panel.as_ref()?;
+        let () = msg_send![panel, setCanChooseFiles: false];
+        let () = msg_send![panel, setCanChooseDirectories: true];
+        let () = msg_send![panel, setAllowsMultipleSelection: false];
+        let () = msg_send![panel, setCanCreateDirectories: true];
+        if let Some(dir) = initial.filter(|p| p.is_dir())
+            && let Some(ns_dir) = ns_string(&dir.to_string_lossy())
+        {
+            let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*ns_dir];
+            if !url.is_null() {
+                let () = msg_send![panel, setDirectoryURL: url];
+            }
+        }
+        let response: isize = msg_send![panel, runModal];
+        if response != 1 {
+            return None;
+        }
+        let url: *mut AnyObject = msg_send![panel, URL];
+        files::url_path(url.as_ref()?)
     }
 }
 
@@ -635,7 +671,14 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         | MenuCommand::RerunCommand(_)
         | MenuCommand::UiFontDefault
         | MenuCommand::UiFont(_)
-        | MenuCommand::UiFallbackFont(_) => ("", 0),
+        | MenuCommand::UiFallbackFont(_)
+        | MenuCommand::TermFontDefault
+        | MenuCommand::TermFont(_)
+        | MenuCommand::TermFallbackFont(_)
+        | MenuCommand::DefaultShellSystem
+        | MenuCommand::DefaultShell(_)
+        | MenuCommand::StartFolderDefault
+        | MenuCommand::StartFolderChoose => ("", 0),
     }
 }
 
