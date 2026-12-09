@@ -1145,7 +1145,7 @@ fn draw_about_page(
         clip,
     );
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
-    let ai_y = draw_heading(app, frame, x, ai_y, w, "AI 与 Agent 能力", clip);
+    let ai_y = draw_heading(app, frame, x, ai_y, w, "Agent 支持", clip);
     let ai_rows = [
         ("状态与通知", "OSC 7501 状态条、系统通知与启发式回退"),
         ("CLI 与控制", "tinc ls / new / split / send / capture / focus"),
