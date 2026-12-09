@@ -16,7 +16,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
-use crate::menu::{ContextItem, MenuCommand};
+use crate::menu::{ContextItem, MenuCommand, PopupEntry};
 
 /// `winit` 0.30 的应用委托类名。
 const DELEGATE: &CStr = c"WinitApplicationDelegate";
@@ -492,6 +492,23 @@ pub fn keep_title_bar_drags(window: &Window) {
 
 /// 在窗口逻辑坐标 `(x, y)` 处弹出原生 macOS 右键菜单。
 pub fn popup_context_menu(window: &Window, x: f32, y: f32, items: &[Option<ContextItem>]) {
+    let entries: Vec<PopupEntry> = items
+        .iter()
+        .map(|entry| match entry {
+            None => PopupEntry::Separator,
+            Some(item) => PopupEntry::Item {
+                title: item.title.clone(),
+                command: item.command,
+                enabled: item.enabled,
+                checked: false,
+            },
+        })
+        .collect();
+    popup_menu(window, x, y, &entries);
+}
+
+/// 在窗口逻辑坐标 `(x, y)` 处弹出支持勾选状态与子菜单的原生 macOS 菜单。
+pub fn popup_menu(window: &Window, x: f32, y: f32, entries: &[PopupEntry]) {
     let Some(view) = ns_view(window) else {
         return;
     };
@@ -509,19 +526,7 @@ pub fn popup_context_menu(window: &Window, x: f32, y: f32, items: &[Option<Conte
             return;
         };
         let () = msg_send![&*menu, setAutoenablesItems: false];
-        for entry in items {
-            match entry {
-                None => add_separator(&menu),
-                Some(item) => {
-                    let (key, mask) = shortcut_for(item.command);
-                    if let Some(mi) =
-                        add_cmd_item(&menu, &item.title, item.command, key, mask, delegate)
-                    {
-                        let () = msg_send![&*mi, setEnabled: item.enabled];
-                    }
-                }
-            }
-        }
+        populate_popup_menu(&menu, entries, delegate);
         let point = CGPoint::new(f64::from(x), f64::from(y));
         let _: bool = msg_send![
             &*menu,
@@ -529,6 +534,44 @@ pub fn popup_context_menu(window: &Window, x: f32, y: f32, items: &[Option<Conte
             atLocation: point,
             inView: view
         ];
+    }
+}
+
+unsafe fn populate_popup_menu(
+    menu: &AnyObject,
+    entries: &[PopupEntry],
+    delegate: &AnyObject,
+) {
+    // SAFETY: 调用方保证 `menu` 与 `delegate` 在主线程有效。
+    unsafe {
+        for entry in entries {
+            match entry {
+                PopupEntry::Separator => add_separator(menu),
+                PopupEntry::Item {
+                    title,
+                    command,
+                    enabled,
+                    checked,
+                } => {
+                    let (key, mask) = shortcut_for(*command);
+                    if let Some(mi) =
+                        add_cmd_item(menu, title, *command, key, mask, delegate)
+                    {
+                        let () = msg_send![&*mi, setEnabled: *enabled];
+                        if *checked {
+                            let () = msg_send![&*mi, setState: 1isize];
+                        }
+                    }
+                }
+                PopupEntry::Submenu { title, items } => {
+                    if let Some(sub) = new_menu(title) {
+                        let () = msg_send![&*sub, setAutoenablesItems: false];
+                        populate_popup_menu(&sub, items, delegate);
+                        append_submenu(menu, title, &sub);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -589,7 +632,10 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         | MenuCommand::NewTabWithShell(_)
         | MenuCommand::CopyCommand(_)
         | MenuCommand::CopyOutput(_)
-        | MenuCommand::RerunCommand(_) => ("", 0),
+        | MenuCommand::RerunCommand(_)
+        | MenuCommand::UiFontDefault
+        | MenuCommand::UiFont(_)
+        | MenuCommand::UiFallbackFont(_) => ("", 0),
     }
 }
 
