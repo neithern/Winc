@@ -2,13 +2,20 @@
 //!
 //! 视图绘制位于 `crate::view::settings`；改动即时生效并增量写回 Tinc 独立的 `config.json`。
 
+#[cfg(target_os = "macos")]
 use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
-use winc_config::{Config, CursorStyle, ThemeChoice};
+use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeChoice};
+#[cfg(target_os = "macos")]
+use winc_i18n::t;
 
+use crate::app::terminal::ShellChoice;
+#[cfg(target_os = "macos")]
+use crate::app::terminal::command_words;
 use crate::field::TextField;
+#[cfg(target_os = "macos")]
 use crate::menu::{MenuCommand, PopupEntry};
 use crate::theme::{CODE_FONT, Themes, UI_FONT};
 
@@ -25,6 +32,7 @@ pub(crate) const DEFAULT_FONT_WEIGHT: u16 = 450;
 pub(crate) const FONT_WEIGHT_STEP: u16 = 50;
 
 /// 界面字体菜单中直接列出的常用界面字体（与 Winc `COMMON_UI_FONTS` 一致）。
+#[cfg(target_os = "macos")]
 const COMMON_UI_FONTS: &[&str] = &[
     "Cantarell",
     "DejaVu Sans",
@@ -40,6 +48,28 @@ const COMMON_UI_FONTS: &[&str] = &[
     "Segoe UI",
     "Source Han Sans SC",
     "Ubuntu",
+];
+
+/// 终端字体菜单中直接列出的常用等宽字体（与 Winc `COMMON_FONTS` 一致）。
+#[cfg(target_os = "macos")]
+const COMMON_MONO_FONTS: &[&str] = &[
+    "Cascadia Code",
+    "Cascadia Mono",
+    "Consolas",
+    "Courier New",
+    "DejaVu Sans Mono",
+    "Fira Code",
+    "Hack",
+    "IBM Plex Mono",
+    "Iosevka",
+    "JetBrains Mono",
+    "Liberation Mono",
+    "Menlo",
+    "Monaco",
+    "Roboto Mono",
+    "SF Mono",
+    "Source Code Pro",
+    "Ubuntu Mono",
 ];
 
 /// 设置页分类（只保留终端应用必要的四页）。
@@ -83,8 +113,12 @@ pub(crate) enum SettingKey {
     UiSize,
     /// 界面字重。
     UiFontWeight,
+    /// 终端字体。
+    TermFont,
     /// 终端字号。
     TermSize,
+    /// 终端字重。
+    TermFontWeight,
     /// 终端光标形状。
     CursorStyle,
     /// 终端光标闪烁。
@@ -93,6 +127,14 @@ pub(crate) enum SettingKey {
     Scrollback,
     /// 最低对比度保护。
     Contrast,
+    /// 默认 Shell。
+    DefaultShell,
+    /// 终端启动目录。
+    StartFolder,
+    /// Option 键作为 Meta 键。
+    OptionAsMeta,
+    /// 终端右键单击行为。
+    RightClick,
     /// 选中即复制。
     CopyOnSelect,
     /// 粗体显示为亮色。
@@ -126,8 +168,12 @@ pub(crate) enum Hit {
     UiSize(bool),
     /// 界面字重 `-` / `+`。
     UiFontWeight(bool),
+    /// 打开终端字体选择菜单。
+    TermFontMenu,
     /// 终端字号 `-` / `+`。
     TermSize(bool),
+    /// 终端字重 `-` / `+`。
+    TermFontWeight(bool),
     /// 切换终端光标形状（循环或点击分段）。
     CursorStyle(CursorStyle),
     /// 终端光标闪烁开关。
@@ -136,6 +182,14 @@ pub(crate) enum Hit {
     Scrollback(bool),
     /// 最低对比度 `-` / `+`。
     Contrast(bool),
+    /// 打开默认 Shell 选择菜单。
+    DefaultShellMenu,
+    /// 打开启动目录选择菜单。
+    StartFolderMenu,
+    /// 切换 Option 键作为 Meta 键的行为。
+    OptionAsMeta(OptionAsMeta),
+    /// 切换终端右键单击行为。
+    RightClick(TerminalRightClick),
     /// 选中即复制开关。
     CopyOnSelect,
     /// 粗体显示为亮色开关。
@@ -171,6 +225,12 @@ pub(crate) enum HitEffect {
     FocusSearch,
     /// 点击了「界面字体」选择框，需要弹出原生字体菜单。
     OpenUiFontMenu,
+    /// 点击了「终端字体」选择框，需要弹出原生字体菜单。
+    OpenTermFontMenu,
+    /// 点击了「默认 Shell」选择框，需要弹出原生菜单。
+    OpenDefaultShellMenu,
+    /// 点击了「启动目录」选择框，需要弹出原生菜单。
+    OpenStartFolderMenu,
     /// 点击了「设为默认终端 / 恢复系统终端」。
     #[cfg(target_os = "macos")]
     ToggleDefaultTerminal,
@@ -320,9 +380,13 @@ pub(crate) fn is_changed(config: &Config, key: SettingKey) -> bool {
         SettingKey::UiFontWeight => config
             .ui_font_weight
             .is_some_and(|v| v != DEFAULT_FONT_WEIGHT),
+        SettingKey::TermFont => config.terminal_font.is_some(),
         SettingKey::TermSize => config
             .terminal_size
             .is_some_and(|v| (v - CODE_FONT).abs() > 0.01),
+        SettingKey::TermFontWeight => config
+            .terminal_font_weight
+            .is_some_and(|v| v != DEFAULT_FONT_WEIGHT),
         SettingKey::CursorStyle => config
             .terminal_cursor_style
             .is_some_and(|v| v != CursorStyle::Block),
@@ -331,6 +395,20 @@ pub(crate) fn is_changed(config: &Config, key: SettingKey) -> bool {
         SettingKey::Contrast => config
             .terminal_minimum_contrast
             .is_some_and(|v| (v - 3.0).abs() > 0.01),
+        SettingKey::DefaultShell => config
+            .terminal_shell
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty()),
+        SettingKey::StartFolder => config
+            .terminal_start_folder
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty()),
+        SettingKey::OptionAsMeta => config
+            .option_as_meta
+            .is_some_and(|v| v != OptionAsMeta::Both),
+        SettingKey::RightClick => config
+            .terminal_right_click
+            .is_some_and(|v| v != TerminalRightClick::Menu),
         SettingKey::CopyOnSelect => config.terminal_copy_on_select == Some(true),
         SettingKey::BoldBright => config.terminal_bold_is_bright == Some(true),
         SettingKey::ShellIntegration => config.terminal_shell_integration == Some(false),
@@ -431,6 +509,7 @@ pub(crate) fn apply_hit(
             config.ui_font_weight = (next != DEFAULT_FONT_WEIGHT).then_some(next);
             HitEffect::ConfigChanged
         }
+        Hit::TermFontMenu => HitEffect::OpenTermFontMenu,
         Hit::TermSize(inc) => {
             let cur = config.terminal_size.unwrap_or(CODE_FONT);
             let next = if inc {
@@ -439,6 +518,12 @@ pub(crate) fn apply_hit(
                 (cur - 1.0).max(8.0)
             };
             config.terminal_size = Some(next);
+            HitEffect::ConfigChanged
+        }
+        Hit::TermFontWeight(inc) => {
+            let cur = config.terminal_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            let next = step_weight(cur, inc);
+            config.terminal_font_weight = (next != DEFAULT_FONT_WEIGHT).then_some(next);
             HitEffect::ConfigChanged
         }
         Hit::CursorStyle(style) => {
@@ -468,6 +553,16 @@ pub(crate) fn apply_hit(
                 (cur - 0.5).max(0.0)
             };
             config.terminal_minimum_contrast = Some((next * 10.0).round() / 10.0);
+            HitEffect::ConfigChanged
+        }
+        Hit::DefaultShellMenu => HitEffect::OpenDefaultShellMenu,
+        Hit::StartFolderMenu => HitEffect::OpenStartFolderMenu,
+        Hit::OptionAsMeta(choice) => {
+            config.option_as_meta = (choice != OptionAsMeta::Both).then_some(choice);
+            HitEffect::ConfigChanged
+        }
+        Hit::RightClick(choice) => {
+            config.terminal_right_click = (choice != TerminalRightClick::Menu).then_some(choice);
             HitEffect::ConfigChanged
         }
         Hit::CopyOnSelect => {
@@ -500,11 +595,17 @@ pub(crate) fn apply_hit(
                 SettingKey::UiFont => config.ui_font = None,
                 SettingKey::UiSize => config.ui_size = None,
                 SettingKey::UiFontWeight => config.ui_font_weight = None,
+                SettingKey::TermFont => config.terminal_font = None,
                 SettingKey::TermSize => config.terminal_size = None,
+                SettingKey::TermFontWeight => config.terminal_font_weight = None,
                 SettingKey::CursorStyle => config.terminal_cursor_style = None,
                 SettingKey::CursorBlinking => config.terminal_cursor_blinking = None,
                 SettingKey::Scrollback => config.terminal_scrollback = None,
                 SettingKey::Contrast => config.terminal_minimum_contrast = None,
+                SettingKey::DefaultShell => config.terminal_shell = None,
+                SettingKey::StartFolder => config.terminal_start_folder = None,
+                SettingKey::OptionAsMeta => config.option_as_meta = None,
+                SettingKey::RightClick => config.terminal_right_click = None,
                 SettingKey::CopyOnSelect => config.terminal_copy_on_select = None,
                 SettingKey::BoldBright => config.terminal_bold_is_bright = None,
                 SettingKey::ShellIntegration => config.terminal_shell_integration = None,
@@ -528,19 +629,55 @@ pub(crate) fn apply_hit(
 /// 构造「界面字体」原生弹出菜单（对齐 Winc `font_menu(Setting::UiFont, current)`）。
 #[cfg(target_os = "macos")]
 pub(crate) fn ui_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
+    font_menu_entries(
+        current,
+        COMMON_UI_FONTS,
+        false,
+        MenuCommand::UiFontDefault,
+        MenuCommand::UiFont,
+        MenuCommand::UiFallbackFont,
+    )
+}
+
+/// 构造「终端字体」原生弹出菜单（对齐 Winc `font_menu(Setting::TerminalFont, current)`）。
+#[cfg(target_os = "macos")]
+pub(crate) fn term_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
+    font_menu_entries(
+        current,
+        COMMON_MONO_FONTS,
+        true,
+        MenuCommand::TermFontDefault,
+        MenuCommand::TermFont,
+        MenuCommand::TermFallbackFont,
+    )
+}
+
+/// 构造界面或终端字体弹出菜单；`mono_first` 为真时在「其他字体」子菜单中先列其余等宽字体。
+#[cfg(target_os = "macos")]
+fn font_menu_entries(
+    current: Option<&str>,
+    common_list: &[&str],
+    mono_first: bool,
+    default_cmd: MenuCommand,
+    font_cmd: fn(usize) -> MenuCommand,
+    fallback_cmd: fn(usize) -> MenuCommand,
+) -> Vec<PopupEntry> {
     let fonts = cpui_render::installed_fonts();
     let list = winc_config::font_list(current);
     let (primary, fallbacks) = list
         .split_first()
         .map_or((None, &[][..]), |(first, rest)| (Some(*first), rest));
 
-    let (common, others): (Vec<_>, Vec<_>) = fonts.iter().enumerate().partition(|(_, family)| {
-        COMMON_UI_FONTS.contains(&family.name.as_str()) || primary == Some(family.name.as_str())
+    let (common, rest): (Vec<_>, Vec<_>) = fonts.iter().enumerate().partition(|(_, family)| {
+        common_list.contains(&family.name.as_str()) || primary == Some(family.name.as_str())
     });
+    let (mono, other): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|(_, family)| mono_first && family.monospaced);
 
     let mut menu = vec![PopupEntry::Item {
-        title: Cow::Borrowed("系统默认"),
-        command: MenuCommand::UiFontDefault,
+        title: Cow::Borrowed(t!("settings-font-default")),
+        command: default_cmd,
         enabled: true,
         checked: primary.is_none(),
     }];
@@ -549,25 +686,34 @@ pub(crate) fn ui_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
         menu.push(PopupEntry::Separator);
         menu.extend(common.into_iter().map(|(i, family)| PopupEntry::Item {
             title: Cow::Owned(family.name.clone()),
-            command: MenuCommand::UiFont(i),
+            command: font_cmd(i),
             enabled: true,
             checked: primary == Some(family.name.as_str()),
         }));
     }
 
     menu.push(PopupEntry::Separator);
-    if !others.is_empty() {
-        let items = others
+    if !mono.is_empty() || !other.is_empty() {
+        let mut items: Vec<PopupEntry> = mono
             .into_iter()
             .map(|(i, family)| PopupEntry::Item {
                 title: Cow::Owned(family.name.clone()),
-                command: MenuCommand::UiFont(i),
+                command: font_cmd(i),
                 enabled: true,
                 checked: false,
             })
             .collect();
+        if !items.is_empty() && !other.is_empty() {
+            items.push(PopupEntry::Separator);
+        }
+        items.extend(other.into_iter().map(|(i, family)| PopupEntry::Item {
+            title: Cow::Owned(family.name.clone()),
+            command: font_cmd(i),
+            enabled: true,
+            checked: false,
+        }));
         menu.push(PopupEntry::Submenu {
-            title: Cow::Borrowed("其他字体"),
+            title: Cow::Borrowed(t!("settings-font-others")),
             items,
         });
     }
@@ -579,7 +725,7 @@ pub(crate) fn ui_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
         .iter()
         .map(|&i| PopupEntry::Item {
             title: Cow::Owned(fonts[i].name.clone()),
-            command: MenuCommand::UiFallbackFont(i),
+            command: fallback_cmd(i),
             enabled: primary.is_some(),
             checked: true,
         })
@@ -592,20 +738,91 @@ pub(crate) fn ui_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
             .filter(|&i| !chosen.contains(&i) && Some(i) != primary_idx)
             .map(|i| PopupEntry::Item {
                 title: Cow::Owned(fonts[i].name.clone()),
-                command: MenuCommand::UiFallbackFont(i),
+                command: fallback_cmd(i),
                 enabled: primary.is_some(),
                 checked: false,
             }),
     );
     menu.push(PopupEntry::Submenu {
-        title: Cow::Borrowed("后备字体"),
+        title: Cow::Borrowed(t!("settings-font-fallbacks")),
         items: fallback_items,
     });
     menu
 }
 
-/// 选中主界面字体：替换列表首位，保留原有后备字体（若新主字体原本在后备中则移去）。
-pub(crate) fn choose_ui_primary_font(current: Option<&str>, name: &str) -> String {
+/// 构造「默认 Shell」原生弹出菜单。
+#[cfg(target_os = "macos")]
+pub(crate) fn default_shell_menu_entries(
+    shells: &[ShellChoice],
+    current: Option<&str>,
+) -> Vec<PopupEntry> {
+    let configured = current.map(str::trim).filter(|s| !s.is_empty());
+    let parsed = configured.and_then(command_words);
+    let mut menu = vec![PopupEntry::Item {
+        title: Cow::Borrowed(t!("settings-terminal-shell-default")),
+        command: MenuCommand::DefaultShellSystem,
+        enabled: true,
+        checked: configured.is_none(),
+    }];
+    if !shells.is_empty() {
+        menu.push(PopupEntry::Separator);
+        menu.extend(shells.iter().enumerate().map(|(i, choice)| {
+            let checked = parsed
+                .as_ref()
+                .is_some_and(|(prog, args)| prog == &choice.program && args == &choice.args);
+            PopupEntry::Item {
+                title: Cow::Owned(choice.name.clone()),
+                command: MenuCommand::DefaultShell(i),
+                enabled: true,
+                checked,
+            }
+        }));
+    }
+    menu
+}
+
+/// 构造「启动目录」原生弹出菜单。
+#[cfg(target_os = "macos")]
+pub(crate) fn start_folder_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
+    let custom = current.map(str::trim).filter(|s| !s.is_empty());
+    vec![
+        PopupEntry::Item {
+            title: Cow::Borrowed(t!("settings-terminal-start-folder-default")),
+            command: MenuCommand::StartFolderDefault,
+            enabled: true,
+            checked: custom.is_none(),
+        },
+        PopupEntry::Separator,
+        PopupEntry::Item {
+            title: Cow::Borrowed("选择目录…"),
+            command: MenuCommand::StartFolderChoose,
+            enabled: true,
+            checked: custom.is_some(),
+        },
+    ]
+}
+
+/// 将 [`ShellChoice`] 格式化为 `terminal.shell` 配置字符串（与 `command_words` 互逆）。
+pub(crate) fn format_shell_command(choice: &ShellChoice) -> String {
+    let quote = |s: &str| {
+        if s.is_empty()
+            || s.chars()
+                .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
+        {
+            let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        } else {
+            s.to_owned()
+        }
+    };
+    std::iter::once(quote(&choice.program))
+        .chain(choice.args.iter().map(|a| quote(a)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 选中主字体：替换列表首位，保留原有后备字体（若新主字体原本在后备中则移去）。
+pub(crate) fn choose_primary_font(current: Option<&str>, name: &str) -> String {
     let list = winc_config::font_list(current);
     let rest = list.into_iter().skip(1).filter(|&n| n != name);
     let combined: Vec<&str> = std::iter::once(name).chain(rest).collect();
@@ -613,7 +830,7 @@ pub(crate) fn choose_ui_primary_font(current: Option<&str>, name: &str) -> Strin
 }
 
 /// 切换后备字体：不在列表中时追加到末尾，已在其中时移去；未设置主字体或点中主字体时返回 `None`。
-pub(crate) fn toggle_ui_fallback_font(current: Option<&str>, name: &str) -> Option<String> {
+pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<String> {
     let mut list = winc_config::font_list(current);
     if list.first().is_none_or(|&first| first == name) {
         return None;
