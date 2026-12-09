@@ -13,16 +13,56 @@ use std::path::PathBuf;
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
+/// `tinc wait` / `tinc send --wait` 的等待目标条件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitCondition {
+    /// 等待任务完成（OSC 7501 `done`、OSC 133 命令块正常结束或进程退出）。
+    Done,
+    /// 等待程序阻塞需要人工处理（OSC 7501 `blocked` 或识别到确认提示）。
+    Blocked,
+    /// 等待程序报错（OSC 7501 `error` 或非零退出码）。
+    Error,
+    /// 等待程序进入空闲状态（OSC 7501 `idle` 或命令结束）。
+    Idle,
+    /// 等待任意终态或需关注状态（`done` / `blocked` / `error` / 进程退出）。
+    Any,
+}
+
+impl WaitCondition {
+    /// 从字符串解析等待条件。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "done" => Some(Self::Done),
+            "blocked" => Some(Self::Blocked),
+            "error" => Some(Self::Error),
+            "idle" => Some(Self::Idle),
+            "any" => Some(Self::Any),
+            _ => None,
+        }
+    }
+
+    /// 返回条件的规范名称。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Blocked => "blocked",
+            Self::Error => "error",
+            Self::Idle => "idle",
+            Self::Any => "any",
+        }
+    }
+}
+
 /// 单个 IPC 请求（由监听线程解析后发往 `winit` 主线程执行）。
 #[derive(Debug, Clone)]
 pub enum IpcRequest {
-    /// 列出所有窗口、标签与窗格（含 OSC 7501 状态）。
+    /// 列出所有窗口、标签与窗格（含 OSC 7501 状态与启发式识别的 Agent）。
     List,
     /// 新建终端标签。
     New {
         /// 可选工作目录。
         cwd: Option<String>,
-        /// 可选要运行的命令（由 shell 分词）。
+        /// 可选要运行的命令。
         cmd: Option<String>,
     },
     /// 拆分指定或活动窗格。
@@ -34,7 +74,7 @@ pub enum IpcRequest {
         /// 可选要运行的命令。
         cmd: Option<String>,
     },
-    /// 向指定或活动窗格发送输入文本。
+    /// 向指定或活动窗格发送输入文本，可选原子化等待目标状态。
     Send {
         /// 目标窗格编号（缺省时取活动窗格）。
         pane: Option<u16>,
@@ -42,6 +82,19 @@ pub enum IpcRequest {
         text: String,
         /// 是否在末尾追加回车（`\r`）。
         enter: bool,
+        /// 发送后原子化等待的目标条件（若目标当前已 `blocked` 则拒绝发送）。
+        wait: Option<WaitCondition>,
+        /// 等待超时（毫秒）。
+        timeout_ms: Option<u64>,
+    },
+    /// 事件驱动等待指定或活动窗格达到目标状态。
+    Wait {
+        /// 目标窗格编号（缺省时取活动窗格）。
+        pane: Option<u16>,
+        /// 等待条件。
+        until: WaitCondition,
+        /// 等待超时（毫秒，默认 300000）。
+        timeout_ms: Option<u64>,
     },
     /// 抓取指定或活动窗格的可见屏幕与已缓存历史行。
     Capture {
@@ -56,6 +109,11 @@ pub enum IpcRequest {
         pane: u16,
     },
 }
+
+/// 等待类请求的默认超时（毫秒：5 分钟）。
+pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 300_000;
+/// 等待类请求允许的最大超时（毫秒：1 小时）。
+pub const MAX_WAIT_TIMEOUT_MS: u64 = 3_600_000;
 
 /// 当前 GUI 实例监听的 Socket 路径（供 `local_env` 注入 `$TINC_SOCKET`）。
 static SOCKET_PATH: OnceLock<PathBuf> = OnceLock::new();
@@ -161,10 +219,24 @@ fn handle_connection(
     }
     let response = match parse_request(line.trim()) {
         Ok(req) => {
+            let wait_timeout = match &req {
+                IpcRequest::Wait { timeout_ms, .. }
+                | IpcRequest::Send {
+                    wait: Some(_),
+                    timeout_ms,
+                    ..
+                } => {
+                    let ms = timeout_ms
+                        .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)
+                        .clamp(100, MAX_WAIT_TIMEOUT_MS);
+                    Duration::from_millis(ms.saturating_add(1_500))
+                }
+                _ => Duration::from_secs(5),
+            };
             let (tx, rx) = mpsc::channel();
             dispatch(req, tx);
-            rx.recv_timeout(Duration::from_secs(5))
-                .unwrap_or_else(|_| json_error("timeout waiting for Tinc window"))
+            rx.recv_timeout(wait_timeout)
+                .unwrap_or_else(|_| json_error("wait_timeout"))
         }
         Err(err) => json_error(&err),
     };
@@ -173,13 +245,19 @@ fn handle_connection(
     let _ = stream.flush();
 }
 
-/// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并读取单行 JSON 响应。
+/// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并读取单行 JSON 响应（默认 5 秒超时）。
 #[cfg(unix)]
 pub fn send_request(payload: &str) -> Result<String, String> {
+    send_request_with_timeout(payload, Duration::from_secs(5))
+}
+
+/// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并指定读取超时。
+#[cfg(unix)]
+pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Result<String, String> {
     let sock = resolve_client_socket()?;
     let mut stream = UnixStream::connect(&sock)
         .map_err(|e| format!("无法连接到 Tinc 实例（{}）：{e}", sock.display()))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     stream
         .write_all(payload.as_bytes())
@@ -196,6 +274,11 @@ pub fn send_request(payload: &str) -> Result<String, String> {
 
 #[cfg(not(unix))]
 pub fn send_request(_payload: &str) -> Result<String, String> {
+    Err("当前平台暂不支持本地 IPC 控制".to_owned())
+}
+
+#[cfg(not(unix))]
+pub fn send_request_with_timeout(_payload: &str, _read_timeout: Duration) -> Result<String, String> {
     Err("当前平台暂不支持本地 IPC 控制".to_owned())
 }
 
@@ -271,10 +354,39 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                 .ok_or_else(|| "missing field 'text'".to_owned())?
                 .to_owned();
             let enter = map.get("enter").and_then(|v| v.as_bool()).unwrap_or(false);
+            let wait = match map.get("wait").and_then(|v| v.as_str()) {
+                Some(s) => Some(
+                    WaitCondition::parse(s)
+                        .ok_or_else(|| format!("invalid wait condition '{s}'"))?,
+                ),
+                None => None,
+            };
+            let timeout_ms = map.get("timeout_ms").and_then(|v| v.as_u64());
             Ok(IpcRequest::Send {
-                pane: map.get("pane").and_then(|v| v.as_u64()).and_then(|n| u16::try_from(n).ok()),
+                pane: map
+                    .get("pane")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u16::try_from(n).ok()),
                 text,
                 enter,
+                wait,
+                timeout_ms,
+            })
+        }
+        "wait" => {
+            let until = match map.get("until").and_then(|v| v.as_str()) {
+                Some(s) => WaitCondition::parse(s)
+                    .ok_or_else(|| format!("invalid wait condition '{s}'"))?,
+                None => WaitCondition::Done,
+            };
+            let timeout_ms = map.get("timeout_ms").and_then(|v| v.as_u64());
+            Ok(IpcRequest::Wait {
+                pane: map
+                    .get("pane")
+                    .and_then(|v| v.as_u64())
+                    .and_then(|n| u16::try_from(n).ok()),
+                until,
+                timeout_ms,
             })
         }
         "capture" => {
