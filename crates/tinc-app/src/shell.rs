@@ -632,11 +632,10 @@ impl ApplicationHandler<TincEvent> for TincShell {
 /// 启动 Tinc 事件循环。
 pub fn run() {
     crate::shell_command::enter_real_path();
-    let config = winc_config::config_path()
+    let config = crate::paths::config_path()
         .and_then(|path| Config::reload_from(&path).map(|(c, _)| c))
         .unwrap_or_default();
-    let themes_dir = winc_config::config_path()
-        .and_then(|p| p.parent().map(|dir| dir.join("themes")));
+    let themes_dir = crate::paths::themes_dir();
     let (themes, _) = Themes::load(themes_dir.as_deref());
     let themes = Arc::new(themes);
     let event_loop = match EventLoop::<TincEvent>::with_user_event().build() {
