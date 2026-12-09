@@ -25,6 +25,7 @@ winc-i18n = { path = "crates/winc-i18n" }
 winc-version = { path = "crates/winc-version" }
 winc-backend = { path = "crates/winc-backend" }
 winc-app = { path = "crates/winc-app" }
+tinc-app = { path = "crates/tinc-app" }
 winc-typeset = { path = "crates/winc-typeset" }
 winc-vim = { path = "crates/winc-vim" }
 winc-watch = { path = "crates/winc-watch" }
@@ -136,6 +137,9 @@ opt-level = "s"
 # 文本存储、语法高亮、查找在各自的 crate 中，级别不变。可执行文件单独在 `winc` crate 中：
 # 链接时优化的流程由可执行 crate 的级别决定，该 crate 设为 `"s"` 时二进制反而增大。
 [profile.release.package.winc-app]
+opt-level = "s"
+
+[profile.release.package.tinc-app]
 opt-level = "s"
 
 # 渲染层：逐像素合成、字形光栅化每帧都经过它。
