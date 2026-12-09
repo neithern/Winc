@@ -5,10 +5,12 @@
 //! 「恢复默认」链接、Winc 风格按键帽、以及居中图标与点击复制版本号的关于页）。
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
-use winc_config::{Config, CursorStyle, ThemeChoice};
+use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeChoice};
+use winc_i18n::t;
 
 use super::*;
 use crate::app::settings::{DEFAULT_FONT_WEIGHT, Hit, Page, SettingKey, ZOOM_STEPS, is_changed};
+use crate::app::terminal::command_words;
 use crate::app::{App, Focus};
 use crate::icons::{self, Direction};
 use crate::theme::{
@@ -201,6 +203,10 @@ fn setting_desc(key: SettingKey) -> Option<&'static str> {
         SettingKey::Scrollback => Some("终端保留的历史输出行数"),
         SettingKey::Contrast => Some("自动调整文字颜色以保证可读性"),
         SettingKey::BoldBright => Some("粗体文字同时使用高亮色"),
+        SettingKey::DefaultShell => Some(t!("settings-terminal-shell-desc")),
+        SettingKey::StartFolder => Some(t!("settings-terminal-start-folder-desc")),
+        SettingKey::OptionAsMeta => Some(t!("settings-terminal-option-as-meta-desc")),
+        SettingKey::RightClick => Some(t!("settings-terminal-right-click-desc")),
         SettingKey::CopyOnSelect => Some("选中文字后自动复制到剪贴板"),
         SettingKey::ShellIntegration => Some("按命令分块显示输出，追踪当前目录"),
         SettingKey::Prompt => Some("替换默认提示符，显示目录、Git 分支和退出状态"),
@@ -311,7 +317,9 @@ fn draw_setting_row(
         SettingKey::UiFont => draw_ui_font_row(app, frame, row, clip),
         SettingKey::UiSize => draw_ui_size_row(app, frame, row, clip),
         SettingKey::UiFontWeight => draw_ui_font_weight_row(app, frame, row, clip),
+        SettingKey::TermFont => draw_term_font_row(app, frame, row, clip),
         SettingKey::TermSize => draw_term_size_row(app, frame, row, clip),
+        SettingKey::TermFontWeight => draw_term_font_weight_row(app, frame, row, clip),
         SettingKey::CursorStyle => draw_cursor_style_row(app, frame, row, clip),
         SettingKey::CursorBlinking => draw_switch_row(
             app,
@@ -335,6 +343,10 @@ fn draw_setting_row(
             Hit::BoldBright,
             clip,
         ),
+        SettingKey::DefaultShell => draw_default_shell_row(app, frame, row, clip),
+        SettingKey::StartFolder => draw_start_folder_row(app, frame, row, clip),
+        SettingKey::OptionAsMeta => draw_option_as_meta_row(app, frame, row, clip),
+        SettingKey::RightClick => draw_right_click_row(app, frame, row, clip),
         SettingKey::CopyOnSelect => draw_switch_row(
             app,
             frame,
@@ -493,7 +505,19 @@ fn draw_zoom_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     );
 }
 
-fn draw_ui_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+/// 绘制带右侧下拉箭头的原生菜单行（供字体、默认 Shell 与启动目录共用）。
+#[allow(clippy::too_many_arguments)]
+fn draw_popup_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    label: &str,
+    key: SettingKey,
+    main: &str,
+    more: &str,
+    hit: Hit,
+    clip: Rect,
+) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let ctrl_w = 220.0_f32.min((row.w * 0.48).max(140.0));
@@ -503,8 +527,8 @@ fn draw_ui_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect)
         ctrl_w,
         SETTINGS_CONTROL_H,
     );
-    draw_label_with_reset(app, frame, row, "字体", Some(SettingKey::UiFont), rect.x, clip);
-    if app.settings.hover == Some(Hit::UiFontMenu) {
+    draw_label_with_reset(app, frame, row, label, Some(key), rect.x, clip);
+    if app.settings.hover == Some(hit) {
         frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
     }
 
@@ -515,15 +539,8 @@ fn draw_ui_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect)
         (rect.w - 10.0 - SETTINGS_GLYPH_PAD - arrow_w).max(0.0),
         rect.h,
     );
-    let configured = app.config.ui_font.as_deref();
-    let list = winc_config::font_list(configured);
-    let (main, more) = match list.split_first() {
-        Some((first, rest)) if !rest.is_empty() => (*first, format!(" +{}", rest.len())),
-        Some((first, _)) => (*first, String::new()),
-        None => ("系统默认", String::new()),
-    };
     let size = app.fonts.ui;
-    let more_w = frame.measure(Font::ui(size), &more);
+    let more_w = frame.measure(Font::ui(size), more);
     let room = (area.w - more_w).max(0.0);
     let shown = if main.contains(['/', '\\']) {
         ellipsize(frame, main, size, room)
@@ -534,7 +551,7 @@ fn draw_ui_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect)
     let tx = area.right() - text_w;
     let end = ui_text(frame, app, tx, area, &shown, p.text_muted, area.intersect(clip));
     if !more.is_empty() {
-        ui_text(frame, app, end, area, &more, p.text_dim, area.intersect(clip));
+        ui_text(frame, app, end, area, more, p.text_dim, area.intersect(clip));
     }
 
     let arrows = (
@@ -543,10 +560,43 @@ fn draw_ui_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect)
     );
     icons::up_down(frame, arrows, p.text_dim, clip);
 
-    let hit = rect.intersect(clip);
-    if hit.h > 0.0 && hit.w > 0.0 {
-        app.settings.hits.push((hit, Hit::UiFontMenu));
+    let hit_rect = rect.intersect(clip);
+    if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
+        app.settings.hits.push((hit_rect, hit));
     }
+}
+
+fn draw_font_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    label: &str,
+    key: SettingKey,
+    configured: Option<&str>,
+    hit: Hit,
+    clip: Rect,
+) {
+    let list = winc_config::font_list(configured);
+    let (main, more) = match list.split_first() {
+        Some((first, rest)) if !rest.is_empty() => (*first, format!(" +{}", rest.len())),
+        Some((first, _)) => (*first, String::new()),
+        None => (t!("settings-font-default"), String::new()),
+    };
+    draw_popup_row(app, frame, row, label, key, main, &more, hit, clip);
+}
+
+fn draw_ui_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let configured = app.config.ui_font.clone();
+    draw_font_row(
+        app,
+        frame,
+        row,
+        "字体",
+        SettingKey::UiFont,
+        configured.as_deref(),
+        Hit::UiFontMenu,
+        clip,
+    );
 }
 
 fn draw_ui_size_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
@@ -686,7 +736,9 @@ fn draw_terminal_page(
         y,
         "字体与光标",
         &[
+            SettingKey::TermFont,
             SettingKey::TermSize,
+            SettingKey::TermFontWeight,
             SettingKey::CursorStyle,
             SettingKey::CursorBlinking,
         ],
@@ -718,6 +770,10 @@ fn draw_terminal_page(
         y,
         "行为与集成",
         &[
+            SettingKey::DefaultShell,
+            SettingKey::StartFolder,
+            SettingKey::OptionAsMeta,
+            SettingKey::RightClick,
             SettingKey::CopyOnSelect,
             SettingKey::ShellIntegration,
             SettingKey::Prompt,
@@ -855,19 +911,231 @@ fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip:
     }
 }
 
+fn draw_term_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let configured = app.config.terminal_font.clone();
+    draw_font_row(
+        app,
+        frame,
+        row,
+        t!("settings-terminal-font"),
+        SettingKey::TermFont,
+        configured.as_deref(),
+        Hit::TermFontMenu,
+        clip,
+    );
+}
+
 fn draw_term_size_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     let size = app.config.terminal_size.unwrap_or(CODE_FONT);
     draw_stepper_row(
         app,
         frame,
         row,
-        "字号",
+        t!("settings-terminal-size"),
         Some(SettingKey::TermSize),
         &format!("{size:.0}"),
         size <= 8.0,
         size >= 32.0,
         Hit::TermSize(false),
         Hit::TermSize(true),
+        clip,
+    );
+}
+
+fn draw_term_font_weight_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let weight = app.config.terminal_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+    let min = *Config::FONT_WEIGHT_RANGE.start() as u16;
+    let max = *Config::FONT_WEIGHT_RANGE.end() as u16;
+    draw_stepper_row(
+        app,
+        frame,
+        row,
+        t!("settings-terminal-font-weight"),
+        Some(SettingKey::TermFontWeight),
+        &format!("{weight}"),
+        weight <= min,
+        weight >= max,
+        Hit::TermFontWeight(false),
+        Hit::TermFontWeight(true),
+        clip,
+    );
+}
+
+fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let display = match app
+        .config
+        .terminal_shell
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => t!("settings-terminal-shell-default").to_owned(),
+        Some(raw) => {
+            let matched = command_words(raw).and_then(|(prog, args)| {
+                app.shells
+                    .iter()
+                    .find(|s| s.program == prog && s.args == args)
+                    .map(|s| s.name.clone())
+            });
+            matched.unwrap_or_else(|| raw.to_owned())
+        }
+    };
+    draw_popup_row(
+        app,
+        frame,
+        row,
+        t!("settings-terminal-shell"),
+        SettingKey::DefaultShell,
+        &display,
+        "",
+        Hit::DefaultShellMenu,
+        clip,
+    );
+}
+
+fn draw_start_folder_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let display = match app
+        .config
+        .terminal_start_folder
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => t!("settings-terminal-start-folder-default").to_owned(),
+        Some(raw) => {
+            if let Ok(home) = std::env::var("HOME")
+                && !home.is_empty()
+            {
+                if raw == home {
+                    "~".to_owned()
+                } else if let Some(rest) = raw.strip_prefix(&home)
+                    && rest.starts_with('/')
+                {
+                    format!("~{rest}")
+                } else {
+                    raw.to_owned()
+                }
+            } else {
+                raw.to_owned()
+            }
+        }
+    };
+    draw_popup_row(
+        app,
+        frame,
+        row,
+        t!("settings-terminal-start-folder"),
+        SettingKey::StartFolder,
+        &display,
+        "",
+        Hit::StartFolderMenu,
+        clip,
+    );
+}
+
+/// 绘制动态宽度的分段控件行（供 Meta 键与右键单击共用）。
+#[allow(clippy::too_many_arguments)]
+fn draw_segmented_row<T: Copy + PartialEq>(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    label: &str,
+    key: SettingKey,
+    current: T,
+    choices: &[(T, &str)],
+    make_hit: fn(T) -> Hit,
+    clip: Rect,
+) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let font = Font::ui(app.fonts.ui_small);
+    let widths: Vec<f32> = choices
+        .iter()
+        .map(|(_, text)| (frame.measure(font, text) + 16.0).ceil().max(34.0))
+        .collect();
+    let track_w = widths.iter().sum::<f32>() + SEGMENT_SPACING * 2.0;
+    let track = Rect::new(
+        row.right() - SETTINGS_INSET - track_w,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        track_w,
+        SETTINGS_CONTROL_H,
+    );
+    draw_label_with_reset(app, frame, row, label, Some(key), track.x, clip);
+    let seg_at = |i: usize| {
+        let offset: f32 = widths[..i].iter().sum();
+        Rect::new(
+            track.x + SEGMENT_SPACING + offset,
+            track.y + SEGMENT_SPACING,
+            widths[i],
+            track.h - SEGMENT_SPACING * 2.0,
+        )
+    };
+    let active_idx = choices.iter().position(|(c, _)| *c == current);
+    controls::segment_track(
+        frame,
+        p,
+        track,
+        p.group_bg,
+        active_idx.map(seg_at),
+        clip,
+    );
+    for (i, &(choice, text)) in choices.iter().enumerate() {
+        let seg = seg_at(i);
+        let selected = current == choice;
+        let hit = make_hit(choice);
+        let hovered = app.settings.hover == Some(hit);
+        if hovered && !selected {
+            frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
+        }
+        let color = if selected || hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        let tw = frame.measure(font, text);
+        let tx = (seg.x + (seg.w - tw) / 2.0).round();
+        ui_text_small(frame, app, tx, seg, text, color, clip);
+        let hit_rect = seg.intersect(clip);
+        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
+            app.settings.hits.push((hit_rect, hit));
+        }
+    }
+}
+
+fn draw_option_as_meta_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let choices = [
+        (OptionAsMeta::Left, t!("settings-terminal-option-as-meta-left")),
+        (OptionAsMeta::Right, t!("settings-terminal-option-as-meta-right")),
+        (OptionAsMeta::Both, t!("settings-terminal-option-as-meta-both")),
+        (OptionAsMeta::None, t!("settings-terminal-option-as-meta-none")),
+    ];
+    draw_segmented_row(
+        app,
+        frame,
+        row,
+        t!("settings-terminal-option-as-meta"),
+        SettingKey::OptionAsMeta,
+        app.config.option_as_meta.unwrap_or(OptionAsMeta::Both),
+        &choices,
+        Hit::OptionAsMeta,
+        clip,
+    );
+}
+
+fn draw_right_click_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let choices = [
+        (TerminalRightClick::Menu, t!("settings-terminal-right-click-menu")),
+        (TerminalRightClick::CopyOrPaste, t!("settings-terminal-right-click-copy-or-paste")),
+    ];
+    draw_segmented_row(
+        app,
+        frame,
+        row,
+        t!("settings-terminal-right-click"),
+        SettingKey::RightClick,
+        app.config.terminal_right_click.unwrap_or(TerminalRightClick::Menu),
+        &choices,
+        Hit::RightClick,
         clip,
     );
 }
@@ -1405,18 +1673,24 @@ fn draw_search_results(
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let q = app.settings.search.text().trim().to_lowercase();
-    let all: [(Page, &str, &str, SettingKey); 15] = [
+    let all: [(Page, &str, &str, SettingKey); 21] = [
         (Page::Appearance, "模式", "appearance theme dark light auto 外观 浅色 深色 跟随系统", SettingKey::ThemeMode),
         (Page::Appearance, "缩放", "zoom scale 界面 缩放 比例", SettingKey::Zoom),
         (Page::Appearance, "字体", "ui font family appearance 界面 字体 后备", SettingKey::UiFont),
         (Page::Appearance, "字号", "ui font size appearance 界面 字体 大小 字号", SettingKey::UiSize),
         (Page::Appearance, "字重", "ui font weight appearance 界面 字体 粗细 字重", SettingKey::UiFontWeight),
-        (Page::Terminal, "字号", "font size terminal 终端 字体 大小 字号", SettingKey::TermSize),
+        (Page::Terminal, t!("settings-terminal-font"), "terminal font family mono 终端 字体 等宽 后备", SettingKey::TermFont),
+        (Page::Terminal, t!("settings-terminal-size"), "font size terminal 终端 字体 大小 字号", SettingKey::TermSize),
+        (Page::Terminal, t!("settings-terminal-font-weight"), "terminal font weight 终端 字体 粗细 字重", SettingKey::TermFontWeight),
         (Page::Terminal, "光标样式", "cursor style block line underline 形状 方块 竖线 下划线", SettingKey::CursorStyle),
         (Page::Terminal, "光标闪烁", "cursor blinking 闪烁", SettingKey::CursorBlinking),
         (Page::Terminal, "回滚行数", "scrollback history 缓冲 历史 回滚", SettingKey::Scrollback),
         (Page::Terminal, "最低对比度", "contrast minimum 保护 对比度 可读性", SettingKey::Contrast),
         (Page::Terminal, "粗体显示为亮色", "bold bright ansi 粗体 亮色", SettingKey::BoldBright),
+        (Page::Terminal, t!("settings-terminal-shell"), "shell zsh bash fish 默认 shell 终端", SettingKey::DefaultShell),
+        (Page::Terminal, t!("settings-terminal-start-folder"), "start folder cwd directory 启动 目录 工作目录", SettingKey::StartFolder),
+        (Page::Terminal, t!("settings-terminal-option-as-meta"), "option alt meta key esc 键 左侧 右侧", SettingKey::OptionAsMeta),
+        (Page::Terminal, t!("settings-terminal-right-click"), "right click menu copy paste 右键 菜单 复制 粘贴", SettingKey::RightClick),
         (Page::Terminal, "选中时复制", "copy select clipboard 选中即复制 复制 剪贴板", SettingKey::CopyOnSelect),
         (Page::Terminal, "Shell 集成", "shell integration block 命令块 目录", SettingKey::ShellIntegration),
         (Page::Terminal, "Tinc 提示符", "prompt 内置 提示符", SettingKey::Prompt),
