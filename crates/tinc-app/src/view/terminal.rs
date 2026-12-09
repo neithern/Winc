@@ -13,7 +13,10 @@ mod powerline;
 mod grid;
 
 use cpui_render::{Color, Font, Frame, Rect};
-use winc_pty::protocol::{Attrs, Block, Color as TermColor, Line, Modes, Style, Underline};
+use winc_pty::protocol::{
+    Attrs, Block, Color as TermColor, Line, Modes, ProgramStatus, StatusKind, StatusState, Style,
+    Underline,
+};
 use winc_pty::width::cells;
 
 use super::*;
@@ -295,6 +298,23 @@ fn draw_terminal_tab(
         frame.rect_clipped(at, 2.5, dot, clip);
     }
 
+    // 底部 2px OSC 7501 进度条。
+    if let Some(status) = group_status(tab)
+        && let Some(pct) = status.progress
+    {
+        let frac = f32::from(pct.min(100)) / 100.0;
+        let bar_w = (rect.w - 8.0).max(0.0) * frac;
+        if bar_w > 0.5 {
+            let bar_color = match status.state {
+                StatusState::Blocked => p.warning,
+                StatusState::Error => p.error,
+                _ => p.accent,
+            };
+            let bar = Rect::new(rect.x + 4.0, rect.bottom() - 2.0, bar_w, 2.0);
+            frame.rect_clipped(bar, 1.0, bar_color, clip);
+        }
+    }
+
     let close = tab_close(rect);
     if active || hovered {
         let on = app.hover == Some(HeaderHit::Close(i));
@@ -505,6 +525,21 @@ fn draw_pane(
     // 吸顶命令行（滚动到某条命令的输出中时盖在顶部并带阴影）。
     if let Some(block) = tab.sticky() {
         draw_sticky(app, frame, tab, &colors, block, card, is_active_pane);
+    }
+
+    // 窗格顶部 2px OSC 7501 状态/进度条（分屏多 Agent 并行时直观识别状态）。
+    if let Some(status) = &tab.status {
+        let bar = match (status.state, status.progress) {
+            (StatusState::Blocked, _) => Some((card.w, p.warning)),
+            (StatusState::Error, _) => Some((card.w, p.error)),
+            (_, Some(pct)) => Some((card.w * (f32::from(pct.min(100)) / 100.0), p.accent)),
+            _ => None,
+        };
+        if let Some((w, color)) = bar
+            && w > 0.5
+        {
+            frame.rect_clipped(Rect::new(card.x, card.y, w, 2.0), 0.0, color, card);
+        }
     }
 
     // 查找匹配刻度（滚动条轨道上）。
@@ -979,6 +1014,14 @@ fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
             draw_tip_card(app, frame, rect, label, shortcut, opacity);
         }
     }
+    if let Some(HeaderHit::Tab(i)) = app.hover
+        && let Some(status) = app.tabs.get(i).and_then(group_status)
+        && let Some(&rect) = app.tab_rects.get(i)
+    {
+        let tip = format_status_tip(status);
+        draw_tip_card(app, frame, rect, &tip, None, 1.0);
+        return;
+    }
     let opacity = app.tooltip_opacity();
     if opacity <= 0.01 {
         return;
@@ -995,6 +1038,50 @@ fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
     app.tooltip.shown = true;
     app.tooltip.last = Some((rect, label, shortcut));
     draw_tip_card(app, frame, rect, label, shortcut, opacity);
+}
+
+/// 返回标签组内最紧要的 OSC 7501 程序状态（优先级：Blocked > Error > Working/带进度 > Done）。
+fn group_status(tab: &TermTab) -> Option<&ProgramStatus> {
+    tab.panes()
+        .filter_map(|p| p.status.as_ref())
+        .filter(|s| s.state != StatusState::Idle || s.progress.is_some())
+        .max_by_key(|s| match s.state {
+            StatusState::Blocked => 4u8,
+            StatusState::Error => 3,
+            StatusState::Working => 2,
+            StatusState::Done => 1,
+            StatusState::Idle => 0,
+        })
+}
+
+/// 将 OSC 7501 状态格式化为标签悬停提示文案。
+fn format_status_tip(status: &ProgramStatus) -> String {
+    let mut parts = Vec::new();
+    if let Some(app) = status.app.as_deref().filter(|v| !v.is_empty()) {
+        parts.push(app.to_owned());
+    }
+    let state_text = match (status.state, status.kind) {
+        (StatusState::Blocked, Some(StatusKind::Permission)) => "等待批准",
+        (StatusState::Blocked, Some(StatusKind::Question)) => "等待回答",
+        (StatusState::Blocked, Some(StatusKind::Auth)) => "等待认证",
+        (StatusState::Blocked, None) => "等待处理",
+        (StatusState::Error, _) => "出错",
+        (StatusState::Working, _) => "运行中",
+        (StatusState::Done, _) => "已完成",
+        (StatusState::Idle, _) => "空闲",
+    };
+    if let Some(pct) = status.progress {
+        parts.push(format!("{state_text} {pct}%"));
+    } else {
+        parts.push(state_text.to_owned());
+    }
+    if let Some(title) = status.title.as_deref().filter(|v| !v.is_empty()) {
+        parts.push(title.to_owned());
+    }
+    if let Some(msg) = status.msg.as_deref().filter(|v| !v.is_empty()) {
+        parts.push(msg.to_owned());
+    }
+    parts.join(" · ")
 }
 
 /// 绘制单个工具提示卡片：单行高 26px、左右留白 10px、快捷键右对齐间距 16px，居中贴在锚点下方 6px。
