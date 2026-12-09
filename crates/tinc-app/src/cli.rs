@@ -1,12 +1,16 @@
 //! 面向 AI Agent 与自动化脚本的 `tinc` CLI 子命令。
 //!
-//! 当命令行首参命中子命令（`ls`、`new`、`split`、`send`、`capture`、`focus`、`status`、`skill`、
-//! `--help`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
+//! 当命令行首参命中子命令（`ls`、`new`、`split`、`send`、`wait`、`capture`、`focus`、`status`、
+//! `hooks`、`skill`、`--help`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::time::Duration;
 
-use crate::ipc::{json_string, send_request};
+use crate::ipc::{
+    DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS, WaitCondition, json_string, send_request,
+    send_request_with_timeout,
+};
 
 /// 若命令行参数属于 CLI 控制子命令，则执行并返回退出码；否则返回 `None` 交由 GUI 启动。
 pub fn try_run(args: &[String]) -> Option<ExitCode> {
@@ -16,9 +20,11 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "new" => Some(cmd_new(&args[1..])),
         "split" => Some(cmd_split(&args[1..])),
         "send" => Some(cmd_send(&args[1..])),
+        "wait" => Some(cmd_wait(&args[1..])),
         "capture" => Some(cmd_capture(&args[1..])),
         "focus" => Some(cmd_focus(&args[1..])),
         "status" => Some(cmd_status(&args[1..])),
+        "hooks" => Some(cmd_hooks(&args[1..])),
         "skill" => Some(cmd_skill(&args[1..])),
         "--help" | "-h" | "help" => {
             print_help();
@@ -35,16 +41,20 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
 
 用法:
   tinc                                启动 Tinc 图形界面
-  tinc ls [--json]                    列出所有窗口、标签与窗格（含 OSC 7501 状态）
+  tinc ls [--json]                    列出所有窗口、标签与窗格（含 OSC 7501 状态与 Agent 识别）
   tinc new [--cwd <dir>] [--cmd <c>]  新建终端标签
   tinc split [--pane <id>] [--cwd <dir>] [--cmd <c>]
                                       拆分指定或当前窗格（默认读取 $TINC_PANE）
-  tinc send [--pane <id>] [--enter] <text>
-                                      向指定或当前窗格发送输入
+  tinc send [--pane <id>] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
+                                      向指定或当前窗格发送输入（可选原子化等待完成，阻塞时拒绝发送）
+  tinc wait [--pane <id>] [--until done|blocked|error|idle|any] [--timeout <ms>]
+                                      事件驱动等待窗格达到指定状态或命令结束
   tinc capture [--pane <id>] [--lines <n>] [--json]
                                       抓取指定窗格最近的屏幕与回滚文本
   tinc focus --pane <id>              切换到并聚焦指定窗格
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
+  tinc hooks [--install-claude | --print-claude]
+                                      生成或安装 Claude Code Hooks → OSC 7501 桥接脚本
   tinc skill [--install-claude]       输出或安装 Agent Skill 文档（Claude Code / Codex 等）
 
 环境变量（在 Tinc 终端内自动注入）:
@@ -184,6 +194,8 @@ fn cmd_split(args: &[String]) -> ExitCode {
 fn cmd_send(args: &[String]) -> ExitCode {
     let mut pane = default_pane();
     let mut enter = false;
+    let mut wait: Option<WaitCondition> = None;
+    let mut timeout_ms: Option<u64> = None;
     let mut parts = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -195,6 +207,21 @@ fn cmd_send(args: &[String]) -> ExitCode {
             "--enter" | "-e" => {
                 enter = true;
                 i += 1;
+            }
+            "--wait" | "-w" => {
+                if let Some(next) = args.get(i + 1)
+                    && let Some(cond) = WaitCondition::parse(next)
+                {
+                    wait = Some(cond);
+                    i += 2;
+                } else {
+                    wait = Some(WaitCondition::Any);
+                    i += 1;
+                }
+            }
+            "--timeout" => {
+                timeout_ms = args.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+                i += 2;
             }
             "--" => {
                 parts.extend(args[i + 1..].iter().cloned());
@@ -215,14 +242,83 @@ fn cmd_send(args: &[String]) -> ExitCode {
     if let Some(pane) = pane {
         payload.push_str(&format!(",\"pane\":{pane}"));
     }
+    if let Some(cond) = wait {
+        payload.push_str(&format!(",\"wait\":\"{}\"", cond.as_str()));
+    }
+    if let Some(ms) = timeout_ms {
+        payload.push_str(&format!(",\"timeout_ms\":{ms}"));
+    }
     payload.push('}');
-    match send_request(&payload) {
+    let resp = if wait.is_some() {
+        let ms = timeout_ms
+            .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)
+            .clamp(100, MAX_WAIT_TIMEOUT_MS);
+        send_request_with_timeout(&payload, Duration::from_millis(ms.saturating_add(3_000)))
+    } else {
+        send_request(&payload)
+    };
+    match resp {
         Ok(resp) => {
             println!("{resp}");
             exit_from_json(&resp)
         }
         Err(err) => {
             eprintln!("tinc send: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_wait(args: &[String]) -> ExitCode {
+    let mut pane = default_pane();
+    let mut until = WaitCondition::Done;
+    let mut timeout_ms: Option<u64> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pane" => {
+                pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                i += 2;
+            }
+            "--until" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("tinc wait: --until 需要指定条件（done|blocked|error|idle|any）");
+                    return ExitCode::FAILURE;
+                };
+                let Some(cond) = WaitCondition::parse(val) else {
+                    eprintln!(
+                        "tinc wait: 不支持的等待条件 `{val}`（可选：done|blocked|error|idle|any）"
+                    );
+                    return ExitCode::FAILURE;
+                };
+                until = cond;
+                i += 2;
+            }
+            "--timeout" => {
+                timeout_ms = args.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+                i += 2;
+            }
+            _ => i += 1,
+        }
+    }
+    let mut payload = format!(r#"{{"op":"wait","until":"{}""#, until.as_str());
+    if let Some(pane) = pane {
+        payload.push_str(&format!(",\"pane\":{pane}"));
+    }
+    if let Some(ms) = timeout_ms {
+        payload.push_str(&format!(",\"timeout_ms\":{ms}"));
+    }
+    payload.push('}');
+    let ms = timeout_ms
+        .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)
+        .clamp(100, MAX_WAIT_TIMEOUT_MS);
+    match send_request_with_timeout(&payload, Duration::from_millis(ms.saturating_add(3_000))) {
+        Ok(resp) => {
+            println!("{resp}");
+            exit_from_json(&resp)
+        }
+        Err(err) => {
+            eprintln!("tinc wait: {err}");
             ExitCode::FAILURE
         }
     }
@@ -308,6 +404,143 @@ fn cmd_focus(args: &[String]) -> ExitCode {
     }
 }
 
+fn cmd_hooks(args: &[String]) -> ExitCode {
+    let install_claude = args.iter().any(|a| a == "--install-claude");
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        eprintln!("tinc hooks: 未找到 HOME 环境变量");
+        return ExitCode::FAILURE;
+    };
+    let script_path = home
+        .join(".config")
+        .join("tinc")
+        .join("hooks")
+        .join("claude-osc7501.sh");
+    let snippet = claude_hooks_json(&script_path.to_string_lossy());
+    if !install_claude {
+        println!("# 桥接脚本路径：{}", script_path.display());
+        println!(
+            "# 使用 `tinc hooks --install-claude` 自动写入脚本并配置 ~/.claude/settings.json\n"
+        );
+        println!("{snippet}");
+        return ExitCode::SUCCESS;
+    }
+    if let Some(parent) = script_path.parent()
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        eprintln!("tinc hooks: 创建目录失败：{err}");
+        return ExitCode::FAILURE;
+    }
+    if let Err(err) = std::fs::write(&script_path, CLAUDE_OSC7501_SH) {
+        eprintln!("tinc hooks: 写入桥接脚本失败：{err}");
+        return ExitCode::FAILURE;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
+    }
+
+    let settings_dir = home.join(".claude");
+    let settings_path = settings_dir.join("settings.json");
+    if let Err(err) = std::fs::create_dir_all(&settings_dir) {
+        eprintln!("tinc hooks: 创建 ~/.claude 目录失败：{err}");
+        return ExitCode::FAILURE;
+    }
+    match std::fs::read_to_string(&settings_path) {
+        Ok(existing) => {
+            if existing.contains("claude-osc7501.sh") {
+                println!("已更新桥接脚本：{}", script_path.display());
+                println!("{} 中已存在 Tinc OSC 7501 Hooks 配置。", settings_path.display());
+                return ExitCode::SUCCESS;
+            }
+            if existing.contains("\"hooks\"") {
+                println!("已写入桥接脚本：{}", script_path.display());
+                println!(
+                    "检测到 {} 已有自定义 hooks 字段，为避免覆盖请将以下项合并进去：\n\n{snippet}",
+                    settings_path.display()
+                );
+                return ExitCode::SUCCESS;
+            }
+            let backup = settings_dir.join("settings.json.tinc-bak");
+            let _ = std::fs::write(&backup, &existing);
+            let trimmed = existing.trim_end();
+            if let Some(prefix) = trimmed.strip_suffix('}') {
+                let prefix_trim = prefix.trim_end();
+                let sep = if prefix_trim.ends_with('{') { "\n" } else { ",\n" };
+                let hooks_inner = snippet
+                    .trim()
+                    .strip_prefix('{')
+                    .and_then(|s| s.strip_suffix('}'))
+                    .unwrap_or("");
+                let merged = format!("{prefix_trim}{sep}{hooks_inner}}}\n");
+                if let Err(err) = std::fs::write(&settings_path, merged) {
+                    eprintln!("tinc hooks: 写入 settings.json 失败：{err}");
+                    return ExitCode::FAILURE;
+                }
+                println!("已安装桥接脚本：{}", script_path.display());
+                println!(
+                    "已自动写入 {}（原文件已备份至 {}）",
+                    settings_path.display(),
+                    backup.display()
+                );
+                return ExitCode::SUCCESS;
+            }
+            println!("已写入桥接脚本：{}", script_path.display());
+            println!("请将以下配置手动加入 {}：\n\n{snippet}", settings_path.display());
+            ExitCode::SUCCESS
+        }
+        Err(_) => {
+            if let Err(err) = std::fs::write(&settings_path, format!("{snippet}\n")) {
+                eprintln!("tinc hooks: 写入 settings.json 失败：{err}");
+                return ExitCode::FAILURE;
+            }
+            println!("已安装桥接脚本：{}", script_path.display());
+            println!("已创建 {}", settings_path.display());
+            ExitCode::SUCCESS
+        }
+    }
+}
+
+fn claude_hooks_json(script: &str) -> String {
+    let q = |arg: &str| json_string(&format!("'{script}' {arg}"));
+    format!(
+        r#"{{
+  "hooks": {{
+    "UserPromptSubmit": [
+      {{
+        "hooks": [{{ "type": "command", "command": {} }}]
+      }}
+    ],
+    "PreToolUse": [
+      {{
+        "hooks": [{{ "type": "command", "command": {} }}]
+      }}
+    ],
+    "Notification": [
+      {{
+        "hooks": [{{ "type": "command", "command": {} }}]
+      }}
+    ],
+    "PermissionRequest": [
+      {{
+        "hooks": [{{ "type": "command", "command": {} }}]
+      }}
+    ],
+    "Stop": [
+      {{
+        "hooks": [{{ "type": "command", "command": {} }}]
+      }}
+    ]
+  }}
+}}"#,
+        q("working"),
+        q("working"),
+        q("blocked"),
+        q("blocked"),
+        q("done")
+    )
+}
+
 fn cmd_skill(args: &[String]) -> ExitCode {
     let install_claude = args.iter().any(|a| a == "--install-claude");
     let content = SKILL_MD;
@@ -374,9 +607,30 @@ fn extract_json_text(resp: &str) -> Option<String> {
     None
 }
 
+const CLAUDE_OSC7501_SH: &str = r#"#!/bin/sh
+# Bridge Claude Code hooks to Tinc OSC 7501 program status.
+[ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
+[ -w /dev/tty ] || exit 0
+
+case "${1:-}" in
+  working)
+    printf '\033]7501;state=working:app=Claude\033\\' > /dev/tty
+    ;;
+  blocked)
+    printf '\033]7501;state=blocked:kind=permission:app=Claude\033\\' > /dev/tty
+    ;;
+  done)
+    printf '\033]7501;state=done:app=Claude\033\\' > /dev/tty
+    ;;
+  clear)
+    printf '\033]7501;state=clear\033\\' > /dev/tty
+    ;;
+esac
+"#;
+
 const SKILL_MD: &str = r#"---
 name: tinc
-description: Control panes, run parallel tasks, capture terminal output, and report structured status inside the Tinc terminal.
+description: Control panes, run parallel tasks, wait for agent states, capture terminal output, and report structured status inside the Tinc terminal.
 ---
 
 # Tinc Terminal Control
@@ -384,12 +638,14 @@ description: Control panes, run parallel tasks, capture terminal output, and rep
 When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `$TINC_PANE` are set), you can control Tinc panes directly via the `tinc` CLI:
 
 ## Commands
-- `tinc ls --json` — List all windows, tabs, and panes, including their `pane` id, `cwd`, `process`, and OSC 7501 `status` (`idle`, `working`, `blocked`, `done`, `error`) and `progress`.
+- `tinc ls --json` — List all windows, tabs, and panes, including their `pane` id, `cwd`, `process`, detected `agent`, and OSC 7501 `status` (`idle`, `working`, `blocked`, `done`, `error`) and `progress`.
 - `tinc split --cwd <dir> --cmd "<command>"` — Open a side-by-side split pane (for dev servers, test runners, or parallel agents) and get the new `pane` id.
 - `tinc new --cwd <dir> --cmd "<command>"` — Open a new tab.
-- `tinc send --pane <id> --enter "<command>"` — Send input to a specific pane.
+- `tinc send --pane <id> --enter "<command>"` — Send input to a specific pane. Add `--wait [done|blocked|error|idle|any]` to atomically submit and wait (refuses to send if the target pane is already `blocked`).
+- `tinc wait --pane <id> --until done --timeout 120000` — Event-driven wait until a pane finishes, blocks, errors, or becomes idle (no polling needed).
 - `tinc capture --pane <id> --lines 200` — Read the recent output of a pane without asking the user to copy/paste.
 - `tinc focus --pane <id>` — Focus a pane in Tinc.
+- `tinc hooks --install-claude` — Install the Claude Code Hooks → OSC 7501 bridge.
 
 ## Reporting Program Status (OSC 7501)
 Tinc natively renders OSC 7501 status indicators, progress bars, and macOS notifications:

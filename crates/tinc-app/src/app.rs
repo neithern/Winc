@@ -22,8 +22,8 @@ use winc_editor::TextSearch;
 use winc_pty::client::{Client, Poll};
 use winc_pty::input::{self, Button as TermButton, Key as TermKey, Mods, MouseAction};
 use winc_pty::protocol::{
-    Event, FromHelper, MAGIC, Modes, Size, StatusKind, StatusState, Theme as PtyTheme, ToHelper,
-    VERSION,
+    Event, FromHelper, MAGIC, Modes, ProgramStatus, Size, StatusKind, StatusState,
+    Theme as PtyTheme, ToHelper, VERSION,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
@@ -217,6 +217,26 @@ enum ReqKind {
     CopyBlockOutput(u32),
 }
 
+/// 正在通过 IPC 事件驱动等待窗格状态变化的请求。
+struct IpcWaiter {
+    pane: u16,
+    until: crate::ipc::WaitCondition,
+    baseline_block_id: Option<u32>,
+    deadline: Instant,
+    reply: std::sync::mpsc::Sender<String>,
+}
+
+/// 触发 IPC 等待者唤醒的窗格事件类型。
+#[derive(Debug, Clone, Copy)]
+enum WaitEvent {
+    Status,
+    Frame,
+    Blocks,
+    Exited,
+    Disconnected,
+    Closed,
+}
+
 /// 连击状态记录。
 #[derive(Debug, Clone, Copy)]
 struct Click {
@@ -386,6 +406,8 @@ pub struct TincApp {
     next_request: u32,
     /// 尚未返回的历史行请求：`(req_id, tab_id, kind)`。
     requests: Vec<(u32, u16, ReqKind)>,
+    /// 正在等待窗格状态/命令完成的事件驱动 IPC 请求。
+    ipc_waiters: Vec<IpcWaiter>,
     /// 启动或运行期错误信息。
     pub error: Option<String>,
     /// 剪贴板句柄。
@@ -487,6 +509,7 @@ impl TincApp {
             next_id: 0,
             next_request: 0,
             requests: Vec::new(),
+            ipc_waiters: Vec::new(),
             error: None,
             clipboard: arboard::Clipboard::new().ok(),
             should_close: false,
@@ -803,6 +826,7 @@ impl TincApp {
                     tab.credit_due = true;
                 }
                 self.fetch_missing_history();
+                self.notify_ipc_waiters(id, WaitEvent::Frame);
             }
             FromHelper::History {
                 tab: id,
@@ -941,6 +965,7 @@ impl TincApp {
                             .unwrap_or(default_body);
                         crate::macos::post_notification(title, subtitle, body);
                     }
+                    self.notify_ipc_waiters(id, WaitEvent::Status);
                 }
                 Event::Bell => {
                     if !self.focused {
@@ -1001,6 +1026,9 @@ impl TincApp {
                 if notify_attention {
                     self.request_attention();
                 }
+                if !early {
+                    self.notify_ipc_waiters(id, WaitEvent::Blocks);
+                }
             }
             FromHelper::Process { tab: id, name } => {
                 if let Some(tab) = self.pane_by_id_mut(id) {
@@ -1008,16 +1036,19 @@ impl TincApp {
                 }
             }
             FromHelper::Exited { tab: id, code } => {
+                if let Some(tab) = self.pane_by_id_mut(id) {
+                    tab.ended = Some(TabEnd::Exited(code));
+                }
+                self.notify_ipc_waiters(id, WaitEvent::Exited);
                 if code == 0 {
                     self.close_pane_by_id(id);
-                } else if let Some(tab) = self.pane_by_id_mut(id) {
-                    tab.ended = Some(TabEnd::Exited(code));
                 }
             }
             FromHelper::Disconnected { tab: id } => {
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.ended = Some(TabEnd::Disconnected);
                 }
+                self.notify_ipc_waiters(id, WaitEvent::Disconnected);
             }
             FromHelper::Failed {
                 tab: id,
@@ -1274,6 +1305,7 @@ impl TincApp {
             }
         }
         self.requests.retain(|&(_, tab_id, _)| tab_id != id);
+        self.notify_ipc_waiters(id, WaitEvent::Closed);
         if self.find.as_ref().is_some_and(|f| f.tab == id) {
             self.close_find();
         }
@@ -1678,7 +1710,7 @@ impl TincApp {
             .any(|tab| tab.panes().any(|p| p.id == pane))
     }
 
-    /// 序列化本窗口内所有标签与窗格的 JSON 对象列表（含 OSC 7501 状态）。
+    /// 序列化本窗口内所有标签与窗格的 JSON 对象列表（含 OSC 7501 状态与启发式 Agent 识别）。
     pub(crate) fn ipc_panes_json(&self, window_key: u32, window_focused: bool) -> Vec<String> {
         use crate::ipc::json_string;
         let mut out = Vec::new();
@@ -1701,36 +1733,11 @@ impl TincApp {
                     pane.size.rows,
                     if pane.ended.is_some() { "true" } else { "false" },
                 );
-                if let Some(status) = &pane.status {
-                    let state = match status.state {
-                        StatusState::Idle => "idle",
-                        StatusState::Done => "done",
-                        StatusState::Working => "working",
-                        StatusState::Error => "error",
-                        StatusState::Blocked => "blocked",
-                    };
-                    obj.push_str(&format!(r#","status":{{"state":"{state}""#));
-                    if let Some(kind) = status.kind {
-                        let k = match kind {
-                            StatusKind::Permission => "permission",
-                            StatusKind::Question => "question",
-                            StatusKind::Auth => "auth",
-                        };
-                        obj.push_str(&format!(r#","kind":"{k}""#));
-                    }
-                    if let Some(pct) = status.progress {
-                        obj.push_str(&format!(r#","progress":{pct}"#));
-                    }
-                    if let Some(app) = &status.app {
-                        obj.push_str(&format!(r#","app":{}"#, json_string(app)));
-                    }
-                    if let Some(title) = &status.title {
-                        obj.push_str(&format!(r#","title":{}"#, json_string(title)));
-                    }
-                    if let Some(msg) = &status.msg {
-                        obj.push_str(&format!(r#","msg":{}"#, json_string(msg)));
-                    }
-                    obj.push('}');
+                if let Some(agent) = detect_agent_name(pane) {
+                    obj.push_str(&format!(r#","agent":"{agent}""#));
+                }
+                if let Some((status, inferred)) = effective_status(pane) {
+                    obj.push_str(&format!(r#","status":{}"#, status_to_json(&status, inferred)));
                 }
                 obj.push('}');
                 out.push(obj);
@@ -1882,6 +1889,198 @@ impl TincApp {
         }
         self.request_redraw();
         Ok(())
+    }
+
+    /// 通过 IPC 事件驱动等待指定窗格达到目标状态。
+    pub(crate) fn ipc_wait_pane(
+        &mut self,
+        pane: Option<u16>,
+        until: crate::ipc::WaitCondition,
+        timeout_ms: Option<u64>,
+        reply: std::sync::mpsc::Sender<String>,
+    ) {
+        let target_id = match pane {
+            Some(id) => id,
+            None => match self.tabs.get(self.active) {
+                Some(t) => t.id,
+                None => {
+                    let _ = reply.send(crate::ipc::json_error("当前窗口没有可用窗格"));
+                    return;
+                }
+            },
+        };
+        let Some(target) = self.pane_by_id(target_id) else {
+            let _ = reply.send(crate::ipc::json_error(&format!("未找到窗格 {target_id}")));
+            return;
+        };
+        if let Some(reason) = wait_condition_satisfied_now(target, until) {
+            let _ = reply.send(wait_response_json(target, reason));
+            return;
+        }
+        let baseline_block_id = last_finished_block_id(target);
+        let ms = timeout_ms
+            .unwrap_or(crate::ipc::DEFAULT_WAIT_TIMEOUT_MS)
+            .clamp(100, crate::ipc::MAX_WAIT_TIMEOUT_MS);
+        self.ipc_waiters.push(IpcWaiter {
+            pane: target_id,
+            until,
+            baseline_block_id,
+            deadline: Instant::now() + Duration::from_millis(ms),
+            reply,
+        });
+    }
+
+    /// 原子化发送输入并等待窗格完成/阻塞/出错（若目标已处于 `blocked` 则拒绝发送）。
+    pub(crate) fn ipc_send_and_wait(
+        &mut self,
+        pane: Option<u16>,
+        text: &str,
+        enter: bool,
+        until: crate::ipc::WaitCondition,
+        timeout_ms: Option<u64>,
+        reply: std::sync::mpsc::Sender<String>,
+    ) {
+        let target_id = match pane {
+            Some(id) => id,
+            None => match self.tabs.get(self.active) {
+                Some(t) => t.id,
+                None => {
+                    let _ = reply.send(crate::ipc::json_error("当前窗口没有可用窗格"));
+                    return;
+                }
+            },
+        };
+        let Some(target) = self.pane_by_id(target_id) else {
+            let _ = reply.send(crate::ipc::json_error(&format!("未找到窗格 {target_id}")));
+            return;
+        };
+        if effective_status(target).is_some_and(|(s, _)| s.state == StatusState::Blocked) {
+            let _ = reply.send(crate::ipc::json_error(
+                "agent_blocked: 目标窗格当前处于等待处理状态，已取消发送",
+            ));
+            return;
+        }
+        let baseline_block_id = last_finished_block_id(target);
+        if let Err(err) = self.ipc_send_input(Some(target_id), text, enter) {
+            let _ = reply.send(crate::ipc::json_error(&err));
+            return;
+        }
+        let ms = timeout_ms
+            .unwrap_or(crate::ipc::DEFAULT_WAIT_TIMEOUT_MS)
+            .clamp(100, crate::ipc::MAX_WAIT_TIMEOUT_MS);
+        self.ipc_waiters.push(IpcWaiter {
+            pane: target_id,
+            until,
+            baseline_block_id,
+            deadline: Instant::now() + Duration::from_millis(ms),
+            reply,
+        });
+    }
+
+    /// 当指定窗格发生状态、命令块或退出变化时，唤醒所有满足条件的等待者。
+    fn notify_ipc_waiters(&mut self, pane_id: u16, event: WaitEvent) {
+        if self.ipc_waiters.is_empty() {
+            return;
+        }
+        let mut remaining = Vec::with_capacity(self.ipc_waiters.len());
+        let waiters = std::mem::take(&mut self.ipc_waiters);
+        for waiter in waiters {
+            if waiter.pane != pane_id {
+                remaining.push(waiter);
+                continue;
+            }
+            if matches!(event, WaitEvent::Closed) {
+                let _ = waiter.reply.send(crate::ipc::json_error("pane_closed"));
+                continue;
+            }
+            let Some(target) = self.pane_by_id(pane_id) else {
+                let _ = waiter.reply.send(crate::ipc::json_error("pane_closed"));
+                continue;
+            };
+            if let Some(reason) =
+                wait_condition_matched_event(target, waiter.until, waiter.baseline_block_id, event)
+            {
+                let _ = waiter.reply.send(wait_response_json(target, reason));
+            } else {
+                remaining.push(waiter);
+            }
+        }
+        self.ipc_waiters = remaining;
+    }
+
+    fn pane_by_id(&self, id: u16) -> Option<&TermTab> {
+        self.tabs
+            .iter()
+            .flat_map(|t| t.panes())
+            .find(|p| p.id == id)
+    }
+
+    /// 返回本窗口内需要关注的窗格候选 `(优先级, tab_idx, pane_id)`：
+    /// 3 = Blocked，2 = Error / 失败命令未读，1 = 完成未读。
+    fn attention_candidates(&self) -> Vec<(u8, usize, u16)> {
+        let mut out = Vec::new();
+        for (tab_idx, tab) in self.tabs.iter().enumerate() {
+            for pane in tab.split_order() {
+                let prio = match effective_status(pane).map(|(s, _)| s.state) {
+                    Some(StatusState::Blocked) => 3,
+                    Some(StatusState::Error) => 2,
+                    Some(StatusState::Done) if !pane.status_seen => 1,
+                    _ => match pane.unseen {
+                        Some(true) => 2,
+                        Some(false) => 1,
+                        None => 0,
+                    },
+                };
+                if prio > 0 {
+                    out.push((prio, tab_idx, pane.id));
+                }
+            }
+        }
+        out
+    }
+
+    /// 返回本窗口内最高需关注优先级（供多窗口外壳选择最紧急的窗口）。
+    pub(crate) fn top_attention_priority(&self) -> Option<u8> {
+        self.attention_candidates()
+            .into_iter()
+            .map(|(p, _, _)| p)
+            .max()
+    }
+
+    /// 跳转到本窗口下一个需要关注的窗格（优先级：Blocked > Error > 未读 Done）。
+    pub fn jump_next_attention(&mut self) -> bool {
+        let mut candidates = self.attention_candidates();
+        if candidates.is_empty() {
+            return false;
+        }
+        let max_prio = candidates.iter().map(|(p, _, _)| *p).max().unwrap_or(0);
+        candidates.retain(|(p, _, _)| *p == max_prio);
+        let cur_pane = self.tabs.get(self.active).map(|t| t.id);
+        let chosen = if let Some(cur) = cur_pane
+            && let Some(pos) = candidates.iter().position(|&(_, _, id)| id == cur)
+            && candidates.len() > 1
+        {
+            candidates[(pos + 1) % candidates.len()]
+        } else {
+            candidates[0]
+        };
+        let (_, tab_idx, pane_id) = chosen;
+        self.activate_tab(tab_idx);
+        if let Some(at) = self.tabs[tab_idx]
+            .split_order()
+            .iter()
+            .position(|p| p.id == pane_id)
+        {
+            self.focus_pane(at);
+        }
+        if let Some(pane) = self.pane_by_id_mut(pane_id) {
+            pane.mark_seen();
+        }
+        if let Some(window) = &self.window {
+            window.focus_window();
+        }
+        self.request_redraw();
+        true
     }
 
     /// 顶栏左侧留白（macOS 非全屏时避开交通灯按钮）。
@@ -2777,6 +2976,10 @@ impl TincApp {
                     }
                     "]" if m.shift_key() => {
                         self.cycle_tab(true);
+                        return;
+                    }
+                    "." if m.shift_key() => {
+                        let _ = self.jump_next_attention();
                         return;
                     }
                     "[" => {
@@ -3688,6 +3891,9 @@ impl TincApp {
             MenuCommand::NextTab => self.cycle_tab(true),
             MenuCommand::PrevPane => self.cycle_pane(false),
             MenuCommand::NextPane => self.cycle_pane(true),
+            MenuCommand::NextAttention => {
+                let _ = self.jump_next_attention();
+            }
             MenuCommand::PrevBlock => self.jump_block(true),
             MenuCommand::NextBlock => self.jump_block(false),
             MenuCommand::FoldOutput => self.fold_active_block(true),
@@ -3992,11 +4198,24 @@ impl TincApp {
         self.send_visible_credits();
     }
 
-    /// 返回下次需要唤醒的时刻（光标闪烁、光标沉降、拖选自动滚动等）。
+    /// 返回下次需要唤醒的时刻（光标闪烁、光标沉降、拖选自动滚动、IPC 等待超时等）。
     pub fn next_wake(&mut self) -> Option<Instant> {
         let now = Instant::now();
         let mut due: Option<Instant> = None;
         let mut redraw = false;
+
+        if !self.ipc_waiters.is_empty() {
+            let mut remaining = Vec::with_capacity(self.ipc_waiters.len());
+            for waiter in std::mem::take(&mut self.ipc_waiters) {
+                if now >= waiter.deadline {
+                    let _ = waiter.reply.send(crate::ipc::json_error("wait_timeout"));
+                } else {
+                    due = Some(due.map_or(waiter.deadline, |d| d.min(waiter.deadline)));
+                    remaining.push(waiter);
+                }
+            }
+            self.ipc_waiters = remaining;
+        }
 
         if let Some(at) = self.frame_due {
             if now >= at {
@@ -4286,6 +4505,221 @@ fn local_env(config: &Config, window_key: u32, pane_id: u16) -> Vec<(Vec<u8>, Ve
 fn ipc_cmd_shell(cmd: &str) -> (String, Vec<String>) {
     let prog = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
     (prog, vec!["-lc".to_owned(), cmd.to_owned()])
+}
+
+/// 根据前台进程名或窗口标题轻量识别常见 AI Agent CLI。
+fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
+    const AGENTS: &[&str] = &["claude", "codex", "gemini", "opencode", "aider", "copilot"];
+    let proc_lower = tab.process.to_ascii_lowercase();
+    for &agent in AGENTS {
+        if proc_lower.contains(agent) {
+            return Some(agent);
+        }
+    }
+    let title_lower = tab.title.to_ascii_lowercase();
+    for &agent in AGENTS {
+        if title_lower.contains(agent) {
+            return Some(agent);
+        }
+    }
+    None
+}
+
+/// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent 做轻量屏幕启发式回退。
+fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
+    if let Some(status) = &tab.status {
+        return Some((status.clone(), false));
+    }
+    let agent = detect_agent_name(tab)?;
+    let tail: Vec<String> = tab
+        .rows
+        .iter()
+        .rev()
+        .map(|row| logical_text(row).trim())
+        .filter(|s| !s.is_empty())
+        .take(8)
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let is_blocked = tail.iter().any(|line| {
+        line.contains("[y/n]")
+            || line.contains("(y/n)")
+            || line.contains("allow once")
+            || line.contains("allow always")
+            || line.contains("do you want to")
+            || line.contains("approve")
+            || line.contains("permission")
+            || line.contains("press enter")
+            || line.contains("confirm")
+            || line.contains("yes / no")
+    });
+    let is_working = !is_blocked
+        && tail.iter().any(|line| {
+            line.chars().any(|c| {
+                matches!(
+                    c,
+                    '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏'
+                )
+            }) || line.contains("esc to interrupt")
+                || line.contains("thinking")
+                || line.contains("working")
+                || line.contains("running")
+                || line.contains("searching")
+                || line.contains("reading")
+                || line.contains("writing")
+                || line.contains("editing")
+                || line.contains("generating")
+        });
+    let (state, kind) = if is_blocked {
+        (StatusState::Blocked, Some(StatusKind::Permission))
+    } else if is_working {
+        (StatusState::Working, None)
+    } else {
+        (StatusState::Idle, None)
+    };
+    Some((
+        ProgramStatus {
+            state,
+            kind,
+            progress: None,
+            app: Some(agent.to_owned()),
+            title: None,
+            msg: None,
+        },
+        true,
+    ))
+}
+
+fn status_to_json(status: &ProgramStatus, inferred: bool) -> String {
+    use crate::ipc::json_string;
+    let state_str = match status.state {
+        StatusState::Idle => "idle",
+        StatusState::Done => "done",
+        StatusState::Working => "working",
+        StatusState::Error => "error",
+        StatusState::Blocked => "blocked",
+    };
+    let mut out = format!("{{\"state\":\"{state_str}\"");
+    if let Some(kind) = status.kind {
+        let kind_str = match kind {
+            StatusKind::Permission => "permission",
+            StatusKind::Question => "question",
+            StatusKind::Auth => "auth",
+        };
+        out.push_str(&format!(",\"kind\":\"{kind_str}\""));
+    }
+    if let Some(progress) = status.progress {
+        out.push_str(&format!(",\"progress\":{progress}"));
+    }
+    if let Some(app) = status.app.as_deref().filter(|s| !s.is_empty()) {
+        out.push_str(&format!(",\"app\":{}", json_string(app)));
+    }
+    if let Some(title) = status.title.as_deref().filter(|s| !s.is_empty()) {
+        out.push_str(&format!(",\"title\":{}", json_string(title)));
+    }
+    if let Some(msg) = status.msg.as_deref().filter(|s| !s.is_empty()) {
+        out.push_str(&format!(",\"msg\":{}", json_string(msg)));
+    }
+    if inferred {
+        out.push_str(",\"inferred\":true");
+    }
+    out.push('}');
+    out
+}
+
+fn last_finished_block_id(tab: &TermTab) -> Option<u32> {
+    tab.blocks
+        .iter()
+        .rev()
+        .find(|b| b.exit.is_some())
+        .map(|b| b.id)
+}
+
+fn match_status_condition(
+    until: crate::ipc::WaitCondition,
+    state: StatusState,
+) -> Option<&'static str> {
+    use crate::ipc::WaitCondition;
+    match (until, state) {
+        (WaitCondition::Done, StatusState::Done) => Some("done"),
+        (WaitCondition::Done, StatusState::Idle) => Some("idle"),
+        (WaitCondition::Done, StatusState::Blocked) => Some("blocked"),
+        (WaitCondition::Done, StatusState::Error) => Some("error"),
+        (WaitCondition::Blocked, StatusState::Blocked) => Some("blocked"),
+        (WaitCondition::Error, StatusState::Error) => Some("error"),
+        (WaitCondition::Idle, StatusState::Idle) => Some("idle"),
+        (WaitCondition::Idle, StatusState::Done) => Some("done"),
+        (WaitCondition::Any, StatusState::Blocked) => Some("blocked"),
+        (WaitCondition::Any, StatusState::Error) => Some("error"),
+        (WaitCondition::Any, StatusState::Done) => Some("done"),
+        (WaitCondition::Any, StatusState::Idle) => Some("idle"),
+        _ => None,
+    }
+}
+
+fn wait_condition_satisfied_now(
+    tab: &TermTab,
+    until: crate::ipc::WaitCondition,
+) -> Option<&'static str> {
+    if tab.ended.is_some() {
+        return Some("exited");
+    }
+    let (status, _) = effective_status(tab)?;
+    match_status_condition(until, status.state)
+}
+
+fn wait_condition_matched_event(
+    tab: &TermTab,
+    until: crate::ipc::WaitCondition,
+    baseline_block_id: Option<u32>,
+    event: WaitEvent,
+) -> Option<&'static str> {
+    use crate::ipc::WaitCondition;
+    match event {
+        WaitEvent::Exited => Some("exited"),
+        WaitEvent::Disconnected => Some("disconnected"),
+        WaitEvent::Closed => None,
+        WaitEvent::Blocks => {
+            let block = tab.blocks.iter().rev().find(|b| b.exit.is_some())?;
+            if Some(block.id) == baseline_block_id {
+                return None;
+            }
+            let failed = block.exit != Some(0);
+            match until {
+                WaitCondition::Done | WaitCondition::Idle | WaitCondition::Any => {
+                    Some(if failed { "command_error" } else { "command_done" })
+                }
+                WaitCondition::Error if failed => Some("command_error"),
+                _ => None,
+            }
+        }
+        WaitEvent::Status | WaitEvent::Frame => {
+            let (status, inferred) = effective_status(tab)?;
+            if matches!(event, WaitEvent::Frame) && !inferred {
+                return None;
+            }
+            match_status_condition(until, status.state)
+        }
+    }
+}
+
+fn wait_response_json(tab: &TermTab, event: &str) -> String {
+    let mut out = format!(
+        "{{\"ok\":true,\"pane\":{},\"event\":{},\"ended\":{}",
+        tab.id,
+        crate::ipc::json_string(event),
+        if tab.ended.is_some() { "true" } else { "false" },
+    );
+    if let Some(agent) = detect_agent_name(tab) {
+        out.push_str(&format!(",\"agent\":\"{agent}\""));
+    }
+    if let Some((status, inferred)) = effective_status(tab) {
+        out.push_str(&format!(
+            ",\"status\":{}",
+            status_to_json(&status, inferred)
+        ));
+    }
+    out.push('}');
+    out
 }
 
 #[cfg(unix)]

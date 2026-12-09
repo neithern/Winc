@@ -266,7 +266,12 @@ impl TincShell {
         }
     }
 
-    fn handle_ipc(&mut self, req: IpcRequest, event_loop: &ActiveEventLoop) -> String {
+    fn handle_ipc(
+        &mut self,
+        req: IpcRequest,
+        reply: mpsc::Sender<String>,
+        event_loop: &ActiveEventLoop,
+    ) {
         match req {
             IpcRequest::List => {
                 let mut panes = Vec::new();
@@ -274,17 +279,18 @@ impl TincShell {
                     let focused = self.focused_key == Some(slot.key);
                     panes.extend(slot.app.ipc_panes_json(slot.key, focused));
                 }
-                format!(r#"{{"ok":true,"panes":[{}]}}"#, panes.join(","))
+                let _ = reply.send(format!(r#"{{"ok":true,"panes":[{}]}}"#, panes.join(",")));
             }
             IpcRequest::New { cwd, cmd } => {
                 if self.windows.is_empty() {
                     self.spawn_window(event_loop);
                 }
                 let Some(app) = self.target_window_mut() else {
-                    return crate::ipc::json_error("无可用窗口");
+                    let _ = reply.send(crate::ipc::json_error("无可用窗口"));
+                    return;
                 };
                 let pane = app.ipc_new_tab(cwd.as_deref(), cmd.as_deref());
-                format!(r#"{{"ok":true,"pane":{pane}}}"#)
+                let _ = reply.send(format!(r#"{{"ok":true,"pane":{pane}}}"#));
             }
             IpcRequest::Split { pane, cwd, cmd } => {
                 let target = if let Some(id) = pane {
@@ -296,14 +302,22 @@ impl TincShell {
                     self.target_window_mut()
                 };
                 let Some(app) = target else {
-                    return crate::ipc::json_error("未找到目标窗格");
+                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    return;
                 };
-                match app.ipc_split_pane(pane, cwd.as_deref(), cmd.as_deref()) {
+                let resp = match app.ipc_split_pane(pane, cwd.as_deref(), cmd.as_deref()) {
                     Ok(new_id) => format!(r#"{{"ok":true,"pane":{new_id}}}"#),
                     Err(err) => crate::ipc::json_error(&err),
-                }
+                };
+                let _ = reply.send(resp);
             }
-            IpcRequest::Send { pane, text, enter } => {
+            IpcRequest::Send {
+                pane,
+                text,
+                enter,
+                wait,
+                timeout_ms,
+            } => {
                 let target = if let Some(id) = pane {
                     self.windows
                         .iter_mut()
@@ -313,12 +327,37 @@ impl TincShell {
                     self.target_window_mut()
                 };
                 let Some(app) = target else {
-                    return crate::ipc::json_error("未找到目标窗格");
+                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    return;
                 };
-                match app.ipc_send_input(pane, &text, enter) {
-                    Ok(id) => format!(r#"{{"ok":true,"pane":{id}}}"#),
-                    Err(err) => crate::ipc::json_error(&err),
+                if let Some(cond) = wait {
+                    app.ipc_send_and_wait(pane, &text, enter, cond, timeout_ms, reply);
+                } else {
+                    let resp = match app.ipc_send_input(pane, &text, enter) {
+                        Ok(id) => format!(r#"{{"ok":true,"pane":{id}}}"#),
+                        Err(err) => crate::ipc::json_error(&err),
+                    };
+                    let _ = reply.send(resp);
                 }
+            }
+            IpcRequest::Wait {
+                pane,
+                until,
+                timeout_ms,
+            } => {
+                let target = if let Some(id) = pane {
+                    self.windows
+                        .iter_mut()
+                        .find(|s| s.app.ipc_has_pane(id))
+                        .map(|s| &mut s.app)
+                } else {
+                    self.target_window_mut()
+                };
+                let Some(app) = target else {
+                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    return;
+                };
+                app.ipc_wait_pane(pane, until, timeout_ms, reply);
             }
             IpcRequest::Capture { pane, lines } => {
                 let target = if let Some(id) = pane {
@@ -336,27 +375,52 @@ impl TincShell {
                     self.windows.first().map(|s| &s.app)
                 };
                 let Some(app) = target else {
-                    return crate::ipc::json_error("未找到目标窗格");
+                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    return;
                 };
-                match app.ipc_capture(pane, lines) {
+                let resp = match app.ipc_capture(pane, lines) {
                     Ok((id, text)) => format!(
                         r#"{{"ok":true,"pane":{id},"text":{}}}"#,
                         crate::ipc::json_string(&text)
                     ),
                     Err(err) => crate::ipc::json_error(&err),
-                }
+                };
+                let _ = reply.send(resp);
             }
             IpcRequest::Focus { pane } => {
                 let Some(pos) = self.windows.iter().position(|s| s.app.ipc_has_pane(pane)) else {
-                    return crate::ipc::json_error("未找到目标窗格");
+                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    return;
                 };
                 let key = self.windows[pos].key;
                 self.focused_key = Some(key);
-                match self.windows[pos].app.ipc_focus_pane(pane) {
+                let resp = match self.windows[pos].app.ipc_focus_pane(pane) {
                     Ok(()) => format!(r#"{{"ok":true,"pane":{pane}}}"#),
                     Err(err) => crate::ipc::json_error(&err),
-                }
+                };
+                let _ = reply.send(resp);
             }
+        }
+    }
+
+    fn jump_next_attention(&mut self) {
+        if let Some(app) = self.target_window_mut()
+            && app.jump_next_attention()
+        {
+            return;
+        }
+        let mut best: Option<(u8, usize)> = None;
+        for (idx, slot) in self.windows.iter().enumerate() {
+            if let Some(prio) = slot.app.top_attention_priority()
+                && best.is_none_or(|(bp, _)| prio > bp)
+            {
+                best = Some((prio, idx));
+            }
+        }
+        if let Some((_, idx)) = best {
+            let key = self.windows[idx].key;
+            self.focused_key = Some(key);
+            let _ = self.windows[idx].app.jump_next_attention();
         }
     }
 }
@@ -393,6 +457,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             TincEvent::MenuCommand(cmd) => match cmd {
                 MenuCommand::NewWindow => self.spawn_window(event_loop),
+                MenuCommand::NextAttention => self.jump_next_attention(),
                 other => {
                     if let Some(app) = self.target_window_mut() {
                         app.execute_menu_command(other);
@@ -400,8 +465,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 }
             },
             TincEvent::Ipc(req, reply) => {
-                let resp = self.handle_ipc(req, event_loop);
-                let _ = reply.send(resp);
+                self.handle_ipc(req, reply, event_loop);
             }
             #[cfg(target_os = "macos")]
             TincEvent::NativeText(key, text) => {

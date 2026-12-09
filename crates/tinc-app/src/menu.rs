@@ -51,6 +51,8 @@ pub enum MenuCommand {
     FoldOutput,
     /// 展开当前或最近命令块的输出（`⌥⌘]`）。
     UnfoldOutput,
+    /// 跳转到下一个需要关注的终端窗格（`⇧⌘.`）。
+    NextAttention,
     /// 重命名指定下标的标签。
     RenameTab(usize),
     /// 关闭指定下标的标签。
@@ -100,6 +102,7 @@ impl MenuCommand {
             Self::NextBlock => 22,
             Self::FoldOutput => 23,
             Self::UnfoldOutput => 24,
+            Self::NextAttention => 25,
             Self::RenameTab(i) => RENAME_BASE + i as isize,
             Self::CloseTab(i) => CLOSE_BASE + i as isize,
             Self::NewTabWithShell(i) => SHELL_BASE + i as isize,
@@ -154,6 +157,7 @@ impl MenuCommand {
             22 => Self::NextBlock,
             23 => Self::FoldOutput,
             24 => Self::UnfoldOutput,
+            25 => Self::NextAttention,
             _ => return None,
         })
     }
