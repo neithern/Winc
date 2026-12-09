@@ -21,8 +21,63 @@ use winc_config::{
     Config, OptionAsMeta, TerminalRightClick, ThemeChoice, WindowFrame, resolve_font_list,
 };
 use winc_editor::TextSearch;
-#[cfg(target_os = "macos")]
 use winc_i18n::t;
+
+/// 窗口内非阻塞确认浮层点确认后要执行的动作。
+#[derive(Debug, Clone)]
+pub(crate) enum ConfirmAction {
+    /// 关闭指定编号的单个终端窗格。
+    ClosePane(u16),
+    /// 关闭包含指定窗格编号列表的整个标签。
+    ClosePanes(Vec<u16>),
+    /// 关闭当前窗口。
+    CloseWindow,
+    /// 确认粘贴多行文本到指定窗格。
+    Paste { pane: u16, text: String },
+}
+
+/// 确认浮层内可点击的按钮。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfirmHit {
+    /// 确认按钮。
+    Confirm,
+    /// 取消按钮。
+    Cancel,
+}
+
+/// 窗口内非阻塞确认浮层状态（替代 `NSAlert::runModal`，避免 `winit` 回调重入）。
+#[derive(Debug, Clone)]
+pub(crate) struct ConfirmDialog {
+    /// 标题主句。
+    pub title: String,
+    /// 辅助说明。
+    pub detail: String,
+    /// 确认按钮文案。
+    pub action_label: String,
+    /// 是否为危险操作（关闭运行中终端时用错误色突出）。
+    pub destructive: bool,
+    /// 确认后执行的动作。
+    pub action: ConfirmAction,
+    /// 当前悬停按钮。
+    pub hover: Option<ConfirmHit>,
+    /// 本帧绘制的确认按钮区域。
+    pub confirm_rect: Rect,
+    /// 本帧绘制的取消按钮区域。
+    pub cancel_rect: Rect,
+}
+
+impl ConfirmDialog {
+    /// 命中测试确认浮层内的按钮。
+    pub(crate) fn hit_at(&self, x: f32, y: f32) -> Option<ConfirmHit> {
+        if self.confirm_rect.contains(x, y) {
+            Some(ConfirmHit::Confirm)
+        } else if self.cancel_rect.contains(x, y) {
+            Some(ConfirmHit::Cancel)
+        } else {
+            None
+        }
+    }
+}
 use winc_pty::client::{Client, Poll};
 use winc_pty::input::{self, Button as TermButton, Key as TermKey, Mods, MouseAction};
 use winc_pty::protocol::{
@@ -298,10 +353,12 @@ impl TextMetrics {
 pub struct TincApp {
     /// 窗口编号（由外壳分配，用于 `TINC_WINDOW` 环境变量与 IPC 标识）。
     pub(crate) window_key: u32,
+    /// CPUI 渲染器（声明在 `window` 之前，确保析构时先释放渲染层再释放系统窗口）。
+    pub renderer: Option<Renderer>,
     /// 系统窗口句柄。
     pub window: Option<Arc<Window>>,
-    /// CPUI 渲染器。
-    pub renderer: Option<Renderer>,
+    /// 窗口内非阻塞确认浮层（关闭运行中终端、多行粘贴确认）。
+    pub(crate) confirm: Option<ConfirmDialog>,
     /// 字体系统与字形缓存。
     pub font_system: FontSystem,
     /// Tinc 独立用户配置（`config.json`）。
@@ -466,8 +523,9 @@ impl TincApp {
         let shells = terminal::detect_local_shells();
         Self {
             window_key,
-            window: None,
             renderer: None,
+            window: None,
+            confirm: None,
             font_system,
             config,
             saved_config,
@@ -1303,41 +1361,85 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 若开启了 `terminal_confirm_close` 且待关闭终端中有正在运行的程序，弹出原生确认框。
-    fn confirm_close_panes(&self, busy: &[&str], window: bool) -> bool {
-        if busy.is_empty() || self.config.terminal_confirm_close == Some(false) {
-            return true;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if window {
-                let title = if busy.len() == 1 {
-                    t!("terminal-close-window-confirm-one", name = busy[0])
-                } else {
-                    t!("terminal-close-window-confirm-many", count = busy.len())
-                };
-                crate::macos::confirm_close(
-                    &title,
-                    t!("terminal-close-window-confirm-detail"),
-                    t!("cmd-close-window"),
-                )
-            } else {
-                let title = t!("terminal-close-confirm", name = busy.join(", "));
-                crate::macos::confirm_close(
-                    &title,
-                    t!("terminal-close-confirm-detail"),
-                    t!("common-close"),
-                )
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = window;
-            true
+    /// 打开窗口内非阻塞确认浮层（替代 `NSAlert::runModal`，避免 `winit` 回调重入）。
+    fn open_confirm(
+        &mut self,
+        title: String,
+        detail: String,
+        action_label: String,
+        destructive: bool,
+        action: ConfirmAction,
+    ) {
+        self.dismiss_tooltip();
+        self.confirm = Some(ConfirmDialog {
+            title,
+            detail,
+            action_label,
+            destructive,
+            action,
+            hover: None,
+            confirm_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            cancel_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+        });
+        self.update_cursor_icon();
+        self.request_redraw();
+    }
+
+    /// 取消并关闭当前确认浮层。
+    fn dismiss_confirm(&mut self) {
+        if self.confirm.take().is_some() {
+            self.update_cursor_icon();
+            self.request_redraw();
         }
     }
 
-    /// 请求关闭当前窗口；若仍有程序在运行且启用了关闭前确认，则先弹窗确认。
+    /// 确认并执行当前确认浮层挂起的动作。
+    fn accept_confirm(&mut self) {
+        let Some(dialog) = self.confirm.take() else {
+            return;
+        };
+        self.update_cursor_icon();
+        self.request_redraw();
+        match dialog.action {
+            ConfirmAction::ClosePane(id) => self.close_pane_by_id(id),
+            ConfirmAction::ClosePanes(ids) => {
+                for id in ids {
+                    self.close_pane_by_id(id);
+                }
+            }
+            ConfirmAction::CloseWindow => {
+                self.save_state();
+                self.should_close = true;
+            }
+            ConfirmAction::Paste { pane, text } => {
+                if let Some(modes) = self
+                    .tabs
+                    .iter()
+                    .flat_map(|t| t.panes())
+                    .find(|p| p.id == pane)
+                    .map(|p| p.modes)
+                {
+                    let mut bytes = Vec::new();
+                    input::paste(&text, modes, &mut bytes);
+                    if !bytes.is_empty()
+                        && let Some(client) = &self.client
+                    {
+                        let mut rest = bytes.len() as u64;
+                        for chunk in bytes.chunks(INPUT_CHUNK) {
+                            rest -= chunk.len() as u64;
+                            client.send(&ToHelper::Input {
+                                tab: pane,
+                                bytes: chunk.to_vec(),
+                                rest,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 请求关闭当前窗口；若仍有程序在运行且启用了关闭前确认，则弹出窗口内确认浮层。
     pub fn request_close_window(&mut self) {
         let busy: Vec<&str> = self
             .tabs
@@ -1345,7 +1447,19 @@ impl TincApp {
             .flat_map(|t| t.panes())
             .filter_map(|p| p.busy())
             .collect();
-        if !self.confirm_close_panes(&busy, true) {
+        if !busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
+            let title = if busy.len() == 1 {
+                t!("terminal-close-window-confirm-one", name = busy[0])
+            } else {
+                t!("terminal-close-window-confirm-many", count = busy.len())
+            };
+            self.open_confirm(
+                title,
+                t!("terminal-close-window-confirm-detail").to_owned(),
+                t!("cmd-close-window").to_owned(),
+                true,
+                ConfirmAction::CloseWindow,
+            );
             return;
         }
         self.save_state();
@@ -1359,9 +1473,17 @@ impl TincApp {
             return;
         };
         let id = tab.id;
-        if let Some(name) = tab.busy()
-            && !self.confirm_close_panes(&[name], false)
+        if self.config.terminal_confirm_close != Some(false)
+            && let Some(name) = tab.busy()
         {
+            let title = t!("terminal-close-confirm", name = name);
+            self.open_confirm(
+                title,
+                t!("terminal-close-confirm-detail").to_owned(),
+                t!("common-close").to_owned(),
+                true,
+                ConfirmAction::ClosePane(id),
+            );
             return;
         }
         self.close_pane_by_id(id);
@@ -1372,11 +1494,19 @@ impl TincApp {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
+        let ids: Vec<u16> = tab.panes().map(|p| p.id).collect();
         let busy: Vec<&str> = tab.panes().filter_map(|p| p.busy()).collect();
-        if !self.confirm_close_panes(&busy, false) {
+        if !busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
+            let title = t!("terminal-close-confirm", name = busy.join(", "));
+            self.open_confirm(
+                title,
+                t!("terminal-close-confirm-detail").to_owned(),
+                t!("common-close").to_owned(),
+                true,
+                ConfirmAction::ClosePanes(ids),
+            );
             return;
         }
-        let ids: Vec<u16> = tab.panes().map(|p| p.id).collect();
         for id in ids {
             self.close_pane_by_id(id);
         }
@@ -2952,6 +3082,14 @@ impl TincApp {
             m.control_key() && m.shift_key()
         };
 
+        if self.confirm.is_some() {
+            match event.logical_key {
+                Key::Named(NamedKey::Enter) => self.accept_confirm(),
+                Key::Named(NamedKey::Escape) => self.dismiss_confirm(),
+                _ => {}
+            }
+            return;
+        }
         if self.preview.is_some() {
             self.on_key_preview(event, cmd);
             return;
@@ -3332,7 +3470,7 @@ impl TincApp {
         let Some(cb) = self.clipboard.as_mut() else {
             return;
         };
-        let Some(modes) = self.tabs.get(self.active).map(|t| t.modes) else {
+        let Some((pane, modes)) = self.tabs.get(self.active).map(|t| (t.id, t.modes)) else {
             return;
         };
         // 剪贴板里没有文字时（比如刚截的图）仍然走粘贴编码：开了括号粘贴的程序会收到空括号
@@ -3341,12 +3479,14 @@ impl TincApp {
         let text = cb.get_text().unwrap_or_default();
         if input::paste_needs_confirm(&text, modes) {
             let lines = text.lines().count().max(2);
-            #[cfg(target_os = "macos")]
-            if !crate::macos::confirm_paste(lines) {
-                return;
-            }
-            #[cfg(not(target_os = "macos"))]
-            let _ = lines;
+            self.open_confirm(
+                "确认粘贴多行内容？".to_owned(),
+                format!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。"),
+                "粘贴".to_owned(),
+                false,
+                ConfirmAction::Paste { pane, text },
+            );
+            return;
         }
         let mut bytes = Vec::new();
         input::paste(&text, modes, &mut bytes);
@@ -3518,7 +3658,13 @@ impl TincApp {
         let Some(window) = &self.window else {
             return;
         };
-        let icon = if let Some(preview) = &self.preview {
+        let icon = if let Some(confirm) = &self.confirm {
+            if confirm.hover.is_some() {
+                CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            }
+        } else if let Some(preview) = &self.preview {
             if preview.dragging {
                 CursorIcon::Grabbing
             } else {
@@ -3557,6 +3703,15 @@ impl TincApp {
     /// 处理鼠标移动。
     pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
         self.mouse = (x, y);
+        if let Some(confirm) = &mut self.confirm {
+            let hit = confirm.hit_at(x, y);
+            if hit != confirm.hover {
+                confirm.hover = hit;
+                self.update_cursor_icon();
+                self.request_redraw();
+            }
+            return;
+        }
         if let Some(preview) = &mut self.preview {
             if preview.dragging {
                 let dx = x - preview.drag_origin.0;
@@ -3715,6 +3870,16 @@ impl TincApp {
     /// 处理鼠标按键。
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) {
         let (x, y) = self.mouse;
+        if self.confirm.is_some() {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                match self.confirm.as_ref().and_then(|c| c.hit_at(x, y)) {
+                    Some(ConfirmHit::Confirm) => self.accept_confirm(),
+                    Some(ConfirmHit::Cancel) => self.dismiss_confirm(),
+                    None => {}
+                }
+            }
+            return;
+        }
         if self.preview.is_some() {
             if state == ElementState::Released {
                 if let Some(preview) = &mut self.preview
@@ -4621,6 +4786,9 @@ impl TincApp {
 
     /// 处理滚轮事件（设置页滚动、标签栏横向滚动、备用屏鼠标/方向键上报或终端平滑回滚）。
     pub fn on_wheel(&mut self, delta: MouseScrollDelta) {
+        if self.confirm.is_some() {
+            return;
+        }
         if let Some(preview) = &mut self.preview {
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y * 0.15,
