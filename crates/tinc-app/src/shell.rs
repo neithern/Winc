@@ -555,8 +555,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
         let app = &mut self.windows[pos].app;
         match event {
             WindowEvent::CloseRequested => {
-                app.save_state();
-                app.should_close = true;
+                app.request_close_window();
             }
             WindowEvent::Moved(_) => {
                 app.on_moved();
