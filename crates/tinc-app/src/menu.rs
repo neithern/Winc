@@ -71,16 +71,33 @@ pub enum MenuCommand {
     UiFont(usize),
     /// 切换界面后备字体（[`cpui_render::installed_fonts`] 中的指定下标）。
     UiFallbackFont(usize),
+    /// 将终端字体恢复为系统默认。
+    TermFontDefault,
+    /// 将终端主字体设为 [`cpui_render::installed_fonts`] 中的指定下标。
+    TermFont(usize),
+    /// 切换终端后备字体（[`cpui_render::installed_fonts`] 中的指定下标）。
+    TermFallbackFont(usize),
+    /// 将默认 Shell 恢复为系统默认。
+    DefaultShellSystem,
+    /// 将默认 Shell 设为已检测列表中的指定下标。
+    DefaultShell(usize),
+    /// 将终端启动目录恢复为主目录。
+    StartFolderDefault,
+    /// 弹出系统目录选择器以设置终端启动目录。
+    StartFolderChoose,
 }
 
 const RENAME_BASE: isize = 10_000;
 const CLOSE_BASE: isize = 20_000;
 const SHELL_BASE: isize = 30_000;
+const DEFAULT_SHELL_BASE: isize = 40_000;
 const COPY_CMD_BASE: isize = 100_000;
 const COPY_OUT_BASE: isize = 200_000;
 const RERUN_CMD_BASE: isize = 300_000;
 const UI_FONT_BASE: isize = 400_000;
 const UI_FALLBACK_FONT_BASE: isize = 500_000;
+const TERM_FONT_BASE: isize = 600_000;
+const TERM_FALLBACK_FONT_BASE: isize = 700_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -112,19 +129,34 @@ impl MenuCommand {
             Self::UnfoldOutput => 24,
             Self::NextAttention => 25,
             Self::UiFontDefault => 26,
+            Self::TermFontDefault => 27,
+            Self::DefaultShellSystem => 28,
+            Self::StartFolderDefault => 29,
+            Self::StartFolderChoose => 30,
             Self::RenameTab(i) => RENAME_BASE + i as isize,
             Self::CloseTab(i) => CLOSE_BASE + i as isize,
             Self::NewTabWithShell(i) => SHELL_BASE + i as isize,
+            Self::DefaultShell(i) => DEFAULT_SHELL_BASE + i as isize,
             Self::CopyCommand(id) => COPY_CMD_BASE + id as isize,
             Self::CopyOutput(id) => COPY_OUT_BASE + id as isize,
             Self::RerunCommand(id) => RERUN_CMD_BASE + id as isize,
             Self::UiFont(i) => UI_FONT_BASE + i as isize,
             Self::UiFallbackFont(i) => UI_FALLBACK_FONT_BASE + i as isize,
+            Self::TermFont(i) => TERM_FONT_BASE + i as isize,
+            Self::TermFallbackFont(i) => TERM_FALLBACK_FONT_BASE + i as isize,
         }
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= TERM_FALLBACK_FONT_BASE {
+            return Some(Self::TermFallbackFont(
+                (tag - TERM_FALLBACK_FONT_BASE) as usize,
+            ));
+        }
+        if tag >= TERM_FONT_BASE {
+            return Some(Self::TermFont((tag - TERM_FONT_BASE) as usize));
+        }
         if tag >= UI_FALLBACK_FONT_BASE {
             return Some(Self::UiFallbackFont((tag - UI_FALLBACK_FONT_BASE) as usize));
         }
@@ -139,6 +171,9 @@ impl MenuCommand {
         }
         if tag >= COPY_CMD_BASE {
             return Some(Self::CopyCommand((tag - COPY_CMD_BASE) as u32));
+        }
+        if tag >= DEFAULT_SHELL_BASE {
+            return Some(Self::DefaultShell((tag - DEFAULT_SHELL_BASE) as usize));
         }
         if tag >= SHELL_BASE {
             return Some(Self::NewTabWithShell((tag - SHELL_BASE) as usize));
@@ -176,6 +211,10 @@ impl MenuCommand {
             24 => Self::UnfoldOutput,
             25 => Self::NextAttention,
             26 => Self::UiFontDefault,
+            27 => Self::TermFontDefault,
+            28 => Self::DefaultShellSystem,
+            29 => Self::StartFolderDefault,
+            30 => Self::StartFolderChoose,
             _ => return None,
         })
     }

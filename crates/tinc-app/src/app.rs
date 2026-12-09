@@ -21,6 +21,8 @@ use winc_config::{
     Config, OptionAsMeta, TerminalRightClick, ThemeChoice, WindowFrame, resolve_font_list,
 };
 use winc_editor::TextSearch;
+#[cfg(target_os = "macos")]
+use winc_i18n::t;
 use winc_pty::client::{Client, Poll};
 use winc_pty::input::{self, Button as TermButton, Key as TermKey, Mods, MouseAction};
 use winc_pty::protocol::{
@@ -1301,12 +1303,67 @@ impl TincApp {
         self.request_redraw();
     }
 
+    /// 若开启了 `terminal_confirm_close` 且待关闭终端中有正在运行的程序，弹出原生确认框。
+    fn confirm_close_panes(&self, busy: &[&str], window: bool) -> bool {
+        if busy.is_empty() || self.config.terminal_confirm_close == Some(false) {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if window {
+                let title = if busy.len() == 1 {
+                    t!("terminal-close-window-confirm-one", name = busy[0])
+                } else {
+                    t!("terminal-close-window-confirm-many", count = busy.len())
+                };
+                crate::macos::confirm_close(
+                    &title,
+                    t!("terminal-close-window-confirm-detail"),
+                    t!("cmd-close-window"),
+                )
+            } else {
+                let title = t!("terminal-close-confirm", name = busy.join(", "));
+                crate::macos::confirm_close(
+                    &title,
+                    t!("terminal-close-confirm-detail"),
+                    t!("common-close"),
+                )
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window;
+            true
+        }
+    }
+
+    /// 请求关闭当前窗口；若仍有程序在运行且启用了关闭前确认，则先弹窗确认。
+    pub fn request_close_window(&mut self) {
+        let busy: Vec<&str> = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes())
+            .filter_map(|p| p.busy())
+            .collect();
+        if !self.confirm_close_panes(&busy, true) {
+            return;
+        }
+        self.save_state();
+        self.should_close = true;
+    }
+
     /// 关闭当前活动终端窗格；若为标签内最后一个窗格则关闭整个标签。
     pub fn close_active_pane(&mut self) {
-        let Some(id) = self.tabs.get(self.active).map(|t| t.id) else {
+        let Some(tab) = self.tabs.get(self.active) else {
             self.should_close = true;
             return;
         };
+        let id = tab.id;
+        if let Some(name) = tab.busy()
+            && !self.confirm_close_panes(&[name], false)
+        {
+            return;
+        }
         self.close_pane_by_id(id);
     }
 
@@ -1315,6 +1372,10 @@ impl TincApp {
         let Some(tab) = self.tabs.get(index) else {
             return;
         };
+        let busy: Vec<&str> = tab.panes().filter_map(|p| p.busy()).collect();
+        if !self.confirm_close_panes(&busy, false) {
+            return;
+        }
         let ids: Vec<u16> = tab.panes().map(|p| p.id).collect();
         for id in ids {
             self.close_pane_by_id(id);
@@ -1698,6 +1759,30 @@ impl TincApp {
         }
     }
 
+    /// 解析 `terminal.start_folder` 配置的默认启动目录（无效或不存在时返回空，回退为主目录）。
+    fn terminal_start_dir(&self) -> Vec<u8> {
+        let Some(raw) = self
+            .config
+            .terminal_start_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            return Vec::new();
+        };
+        let expanded = if raw == "~" {
+            std::env::var_os("HOME").map(PathBuf::from)
+        } else if let Some(rest) = raw.strip_prefix("~/") {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest))
+        } else {
+            Some(PathBuf::from(raw))
+        };
+        let Some(path) = expanded.filter(|p| p.is_dir()) else {
+            return Vec::new();
+        };
+        path.into_os_string().into_encoded_bytes()
+    }
+
     fn flush_spawns(&mut self) {
         if !self.ready || self.client.is_none() || self.pending_spawns.is_empty() {
             return;
@@ -1712,13 +1797,18 @@ impl TincApp {
             let size = self.default_grid_size();
             let explicit_label = req.shell.as_ref().map(|(p, _)| p.clone());
             let (program, args) = self.spawn_shell(req.shell);
+            let cwd = if req.cwd.is_empty() {
+                self.terminal_start_dir()
+            } else {
+                req.cwd
+            };
             if let Some(client) = &self.client {
                 client.send(&ToHelper::Spawn {
                     tab: id,
                     program,
                     args,
                     login: !cfg!(windows),
-                    cwd: req.cwd.clone(),
+                    cwd: cwd.clone(),
                     env,
                     scrollback,
                     size,
@@ -1729,7 +1819,7 @@ impl TincApp {
                 });
             }
             let mut tab = TermTab::new(id, size);
-            tab.cwd = req.cwd;
+            tab.cwd = cwd;
             tab.shell = explicit_label;
             if let Some(parent_id) = req.split_into
                 && let Some(index) = self
@@ -2956,8 +3046,7 @@ impl TincApp {
                         return;
                     }
                     "w" if m.shift_key() => {
-                        self.save_state();
-                        self.should_close = true;
+                        self.request_close_window();
                         return;
                     }
                     "w" => {
@@ -3240,12 +3329,16 @@ impl TincApp {
     }
 
     fn paste_clipboard(&mut self) {
-        let Some(text) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) else {
+        let Some(cb) = self.clipboard.as_mut() else {
             return;
         };
         let Some(modes) = self.tabs.get(self.active).map(|t| t.modes) else {
             return;
         };
+        // 剪贴板里没有文字时（比如刚截的图）仍然走粘贴编码：开了括号粘贴的程序会收到空括号
+        // 粘贴，借此知道用户按了粘贴并自己读系统剪贴板（如 Claude Code、Codex）；未开括号粘贴
+        // 时编码为空，不会往终端写任何字节。
+        let text = cb.get_text().unwrap_or_default();
         if input::paste_needs_confirm(&text, modes) {
             let lines = text.lines().count().max(2);
             #[cfg(target_os = "macos")]
@@ -3722,6 +3815,24 @@ impl TincApp {
                             }
                             self.show_ui_font_menu();
                         }
+                        settings::HitEffect::OpenTermFontMenu => {
+                            if self.focus == Focus::SettingsSearch {
+                                self.focus = Focus::Terminal;
+                            }
+                            self.show_term_font_menu();
+                        }
+                        settings::HitEffect::OpenDefaultShellMenu => {
+                            if self.focus == Focus::SettingsSearch {
+                                self.focus = Focus::Terminal;
+                            }
+                            self.show_default_shell_menu();
+                        }
+                        settings::HitEffect::OpenStartFolderMenu => {
+                            if self.focus == Focus::SettingsSearch {
+                                self.focus = Focus::Terminal;
+                            }
+                            self.show_start_folder_menu();
+                        }
                         #[cfg(target_os = "macos")]
                         settings::HitEffect::ToggleDefaultTerminal => {
                             let next = !self.settings.default_terminal;
@@ -4043,7 +4154,7 @@ impl TincApp {
                         .tabs
                         .get(self.active)
                         .is_some_and(|t| t.selection_range().is_some());
-                    if has_sel {
+                    if self.config.terminal_copy_on_select != Some(true) && has_sel {
                         self.copy_selection();
                         if let Some(tab) = self.tabs.get_mut(self.active) {
                             tab.selection = None;
@@ -4097,10 +4208,7 @@ impl TincApp {
             MenuCommand::NewWindow => (self.open_window)(),
             MenuCommand::SplitRight => self.split_active_tab(),
             MenuCommand::ClosePane => self.close_active_pane(),
-            MenuCommand::CloseWindow => {
-                self.save_state();
-                self.should_close = true;
-            }
+            MenuCommand::CloseWindow => self.request_close_window(),
             MenuCommand::Copy => match self.focus {
                 Focus::SettingsSearch => {
                     if let Some(cb) = &mut self.clipboard
@@ -4210,7 +4318,7 @@ impl TincApp {
             MenuCommand::UiFontDefault => self.apply_ui_font(None),
             MenuCommand::UiFont(i) => {
                 if let Some(family) = cpui_render::installed_fonts().get(i) {
-                    let next = settings::choose_ui_primary_font(
+                    let next = settings::choose_primary_font(
                         self.config.ui_font.as_deref(),
                         &family.name,
                     );
@@ -4219,7 +4327,7 @@ impl TincApp {
             }
             MenuCommand::UiFallbackFont(i) => {
                 if let Some(family) = cpui_render::installed_fonts().get(i)
-                    && let Some(next) = settings::toggle_ui_fallback_font(
+                    && let Some(next) = settings::toggle_fallback_font(
                         self.config.ui_font.as_deref(),
                         &family.name,
                     )
@@ -4227,6 +4335,41 @@ impl TincApp {
                     self.apply_ui_font(Some(next));
                 }
             }
+            MenuCommand::TermFontDefault => self.apply_term_font(None),
+            MenuCommand::TermFont(i) => {
+                if let Some(family) = cpui_render::installed_fonts().get(i) {
+                    let next = settings::choose_primary_font(
+                        self.config.terminal_font.as_deref(),
+                        &family.name,
+                    );
+                    self.apply_term_font(Some(next));
+                }
+            }
+            MenuCommand::TermFallbackFont(i) => {
+                if let Some(family) = cpui_render::installed_fonts().get(i)
+                    && let Some(next) = settings::toggle_fallback_font(
+                        self.config.terminal_font.as_deref(),
+                        &family.name,
+                    )
+                {
+                    self.apply_term_font(Some(next));
+                }
+            }
+            MenuCommand::DefaultShellSystem => {
+                self.config.terminal_shell = None;
+                self.save_config();
+            }
+            MenuCommand::DefaultShell(i) => {
+                if let Some(choice) = self.shells.get(i) {
+                    self.config.terminal_shell = Some(settings::format_shell_command(choice));
+                    self.save_config();
+                }
+            }
+            MenuCommand::StartFolderDefault => {
+                self.config.terminal_start_folder = None;
+                self.save_config();
+            }
+            MenuCommand::StartFolderChoose => self.choose_start_folder(),
         }
     }
 
@@ -4240,6 +4383,35 @@ impl TincApp {
         self.config.ui_font = value;
         self.save_config();
     }
+
+    fn apply_term_font(&mut self, value: Option<String>) {
+        if configured_fonts(&value)
+            .into_iter()
+            .any(|spec| spec.check().is_err())
+        {
+            return;
+        }
+        self.config.terminal_font = value;
+        self.save_config();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn choose_start_folder(&mut self) {
+        let current = self
+            .config
+            .terminal_start_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        if let Some(path) = crate::macos::pick_folder(current.as_deref()) {
+            self.config.terminal_start_folder = Some(path.to_string_lossy().into_owned());
+            self.save_config();
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn choose_start_folder(&mut self) {}
 
     #[cfg(target_os = "macos")]
     fn show_ui_font_menu(&mut self) {
@@ -4255,6 +4427,53 @@ impl TincApp {
 
     #[cfg(not(target_os = "macos"))]
     fn show_ui_font_menu(&mut self) {}
+
+    #[cfg(target_os = "macos")]
+    fn show_term_font_menu(&mut self) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let Some(rect) = self.settings.rect_of(settings::Hit::TermFontMenu) else {
+            return;
+        };
+        let entries = settings::term_font_menu_entries(self.config.terminal_font.as_deref());
+        crate::macos::popup_menu(&window, rect.x, rect.bottom() + 9.0, &entries);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn show_term_font_menu(&mut self) {}
+
+    #[cfg(target_os = "macos")]
+    fn show_default_shell_menu(&mut self) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let Some(rect) = self.settings.rect_of(settings::Hit::DefaultShellMenu) else {
+            return;
+        };
+        let entries =
+            settings::default_shell_menu_entries(&self.shells, self.config.terminal_shell.as_deref());
+        crate::macos::popup_menu(&window, rect.x, rect.bottom() + 9.0, &entries);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn show_default_shell_menu(&mut self) {}
+
+    #[cfg(target_os = "macos")]
+    fn show_start_folder_menu(&mut self) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let Some(rect) = self.settings.rect_of(settings::Hit::StartFolderMenu) else {
+            return;
+        };
+        let entries =
+            settings::start_folder_menu_entries(self.config.terminal_start_folder.as_deref());
+        crate::macos::popup_menu(&window, rect.x, rect.bottom() + 9.0, &entries);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn show_start_folder_menu(&mut self) {}
 
     #[cfg(target_os = "macos")]
     fn show_shell_menu(&mut self, x: f32, y: f32) {
