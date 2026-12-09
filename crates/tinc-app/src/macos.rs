@@ -582,6 +582,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::NextBlock => ("\u{F701}", MOD_COMMAND),
         MenuCommand::FoldOutput => ("[", MOD_COMMAND | MOD_OPTION),
         MenuCommand::UnfoldOutput => ("]", MOD_COMMAND | MOD_OPTION),
+        MenuCommand::NextAttention => (".", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Shortcuts
         | MenuCommand::About
         | MenuCommand::RenameTab(_)
@@ -692,6 +693,14 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(&menu, "上一个窗格", MenuCommand::PrevPane, "[", MOD_COMMAND, delegate);
             add_cmd_item(&menu, "下一个窗格", MenuCommand::NextPane, "]", MOD_COMMAND, delegate);
+            add_cmd_item(
+                &menu,
+                "跳到需要关注的终端",
+                MenuCommand::NextAttention,
+                ".",
+                MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
             add_separator(&menu);
             add_cmd_item(
                 &menu,
