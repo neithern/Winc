@@ -5,6 +5,10 @@
 
 /// 终端与界面状态。
 pub mod app;
+/// 面向 AI Agent 与外部脚本的 CLI 控制子命令。
+pub mod cli;
+/// 本地 Unix Socket IPC 通道。
+pub mod ipc;
 /// macOS 原生菜单栏与右键菜单。
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -48,7 +52,15 @@ pub(crate) mod winc {
     }
 }
 
-/// 启动 Tinc 独立终端应用。
+/// 启动 Tinc 独立终端应用（命令行命中控制子命令时以无界面 CLI 模式执行）。
 pub fn run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = cli::try_run(&args) {
+        std::process::exit(if code == std::process::ExitCode::SUCCESS {
+            0
+        } else {
+            1
+        });
+    }
     shell::run();
 }
