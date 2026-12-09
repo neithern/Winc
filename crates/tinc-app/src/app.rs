@@ -50,6 +50,15 @@ pub(crate) enum UserEvent {
     NativeText(String),
 }
 
+/// 系统交由 Tinc 打开的外部目标（本地文件/目录或 `ssh://` 链接）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// 本地目录、脚本或可执行文件。
+    Path(PathBuf),
+    /// `ssh://[user@]host[:port]` 远程会话链接。
+    SshUrl(String),
+}
+
 /// 滚动条状态占位类型（满足 `tab.rs` 字段签名）。
 #[derive(Debug, Default)]
 pub(crate) struct Scrollbars;
@@ -1090,6 +1099,58 @@ impl TincApp {
         self.start_helper();
         self.flush_spawns();
         self.request_redraw();
+    }
+
+    /// 打开系统转交的目录、脚本或 `ssh://` 链接（访达「打开方式」、拖到程序坞或「在 Tinc 中打开」服务）。
+    ///
+    /// - 目录：在该目录打开新终端标签；
+    /// - 可执行文件或脚本：在其所在目录直接运行（不可执行文件则在其所在目录打开默认 Shell）；
+    /// - `ssh://` 链接：解析主机、用户名与端口后在新标签启动 `ssh` 会话。
+    pub fn open_targets(&mut self, targets: &[OpenTarget]) {
+        for target in targets {
+            match target {
+                OpenTarget::Path(path) => {
+                    if path.is_dir() {
+                        self.new_tab(os_bytes(path.as_os_str()));
+                        continue;
+                    }
+                    if path.is_file() {
+                        let cwd = path
+                            .parent()
+                            .map(|dir| os_bytes(dir.as_os_str()))
+                            .unwrap_or_default();
+                        let is_exec = {
+                            #[cfg(unix)]
+                            {
+                                use std::os::unix::fs::PermissionsExt;
+                                path.metadata()
+                                    .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+                            }
+                            #[cfg(not(unix))]
+                            {
+                                false
+                            }
+                        };
+                        if is_exec {
+                            self.new_tab_with_shell(
+                                cwd,
+                                Some((path.to_string_lossy().into_owned(), Vec::new())),
+                            );
+                        } else {
+                            self.new_tab(cwd);
+                        }
+                    }
+                }
+                OpenTarget::SshUrl(url) => {
+                    if let Some(args) = parse_ssh_url(url) {
+                        self.new_tab_with_shell(Vec::new(), Some(("ssh".to_owned(), args)));
+                    }
+                }
+            }
+        }
+        if let Some(window) = &self.window {
+            window.focus_window();
+        }
     }
 
     /// 拆分当前标签（左右分屏）。
@@ -2899,6 +2960,13 @@ impl TincApp {
                             self.reset_blink();
                             self.request_redraw();
                         }
+                        #[cfg(target_os = "macos")]
+                        settings::HitEffect::ToggleDefaultTerminal => {
+                            let next = !self.settings.default_terminal;
+                            let _ = crate::macos::set_default_terminal(next);
+                            self.settings.default_terminal = crate::macos::is_default_terminal();
+                            self.request_redraw();
+                        }
                         settings::HitEffect::CopyVersion => {
                             if let Some(cb) = &mut self.clipboard {
                                 let _ = cb.set_text(format!("Tinc {}", winc_version::VERSION));
@@ -4110,4 +4178,58 @@ fn shell_quote_path(path: &Path) -> String {
     }
     out.push('\'');
     out
+}
+
+/// 将 `ssh://` 链接解析为 `ssh` 命令行参数（支持用户名、IPv4/IPv6 主机与端口）。
+fn parse_ssh_url(url: &str) -> Option<Vec<String>> {
+    let prefix = url.get(..6)?;
+    if !prefix.eq_ignore_ascii_case("ssh://") {
+        return None;
+    }
+    let rest = &url[6..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("").trim();
+    if authority.is_empty() || authority.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let (user, host_port) = match authority.rsplit_once('@') {
+        Some((userinfo, hp)) => {
+            let user = userinfo.split(':').next().unwrap_or("");
+            if user.is_empty() || user.starts_with('-') {
+                return None;
+            }
+            (Some(user), hp)
+        }
+        None => (None, authority),
+    };
+    let (host, port) = if let Some(inner) = host_port.strip_prefix('[') {
+        let (addr, tail) = inner.split_once(']')?;
+        let port = if let Some(p) = tail.strip_prefix(':') {
+            Some(p.parse::<u16>().ok().filter(|&n| n > 0)?)
+        } else if tail.is_empty() {
+            None
+        } else {
+            return None;
+        };
+        (addr, port)
+    } else if let Some((h, p)) = host_port.rsplit_once(':') {
+        let port = p.parse::<u16>().ok().filter(|&n| n > 0)?;
+        (h, Some(port))
+    } else {
+        (host_port, None)
+    };
+    if host.is_empty() || host.starts_with('-') {
+        return None;
+    }
+
+    let mut args = Vec::new();
+    if let Some(port) = port {
+        args.push("-p".to_owned());
+        args.push(port.to_string());
+    }
+    args.push("--".to_owned());
+    match user {
+        Some(user) => args.push(format!("{user}@{host}")),
+        None => args.push(host.to_owned()),
+    }
+    Some(args)
 }

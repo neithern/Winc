@@ -43,6 +43,300 @@ unsafe impl Sync for DockMenu {}
 
 static DOCK_MENU: OnceLock<DockMenu> = OnceLock::new();
 
+/// 系统交来要打开的文件、目录或 `ssh://` 链接时的回调。
+type OpenHandler = Box<dyn Fn(Vec<crate::app::OpenTarget>) + Send + Sync>;
+
+static OPEN_HANDLER: OnceLock<OpenHandler> = OnceLock::new();
+
+/// 注册访达「打开方式 → Tinc」、拖到程序坞图标、`ssh://` 链接与「服务 → 在 Tinc 中打开」回调。
+///
+/// 必须在 `EventLoop::build()` 之后、`run_app` 之前调用，以便冷启动时能收到系统在
+/// `applicationDidFinishLaunching:` 之前投递的目标；重复调用会被忽略。
+pub fn on_open_files(open: impl Fn(Vec<crate::app::OpenTarget>) + Send + Sync + 'static) {
+    if OPEN_HANDLER.set(Box::new(open)).is_err() {
+        return;
+    }
+
+    type OpenUrls = extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject, *mut AnyObject);
+    type OpenService = extern "C-unwind" fn(
+        *mut AnyObject,
+        Sel,
+        *mut AnyObject,
+        *mut AnyObject,
+        *mut *mut AnyObject,
+    );
+
+    extern "C-unwind" fn open_urls(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        _app: *mut AnyObject,
+        urls: *mut AnyObject,
+    ) {
+        // SAFETY: `urls` 由 AppKit 传入，非空时为元素均为 `NSURL` 的 `NSArray`。
+        let targets = unsafe {
+            urls.as_ref()
+                .map(|urls| url_targets(urls))
+                .unwrap_or_default()
+        };
+        dispatch_open_targets(targets);
+    }
+
+    extern "C-unwind" fn open_service(
+        _this: *mut AnyObject,
+        _cmd: Sel,
+        pasteboard: *mut AnyObject,
+        _user_data: *mut AnyObject,
+        _error: *mut *mut AnyObject,
+    ) {
+        // SAFETY: `pasteboard` 由 AppKit 服务系统传入，在本次调用期间有效。
+        let targets = unsafe {
+            pasteboard
+                .as_ref()
+                .map(|pb| service_paths(pb))
+                .unwrap_or_default()
+                .into_iter()
+                .map(crate::app::OpenTarget::Path)
+                .collect()
+        };
+        dispatch_open_targets(targets);
+    }
+
+    let Some(delegate_cls) = AnyClass::get(DELEGATE) else {
+        return;
+    };
+
+    // SAFETY: 函数指针签名与 Objective-C 类型编码严格一致，且在主线程注册服务提供者。
+    unsafe {
+        let urls_imp = std::mem::transmute::<OpenUrls, Imp>(open_urls);
+        add_raw_method(delegate_cls, sel!(application:openURLs:), urls_imp, c"v@:@@");
+
+        let service_imp = std::mem::transmute::<OpenService, Imp>(open_service);
+        if add_raw_method(
+            delegate_cls,
+            sel!(openInTinc:userData:error:),
+            service_imp,
+            c"v@:@@^@",
+        ) {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            if let Some(app) = app.as_ref() {
+                let delegate: *mut AnyObject = msg_send![app, delegate];
+                if let Some(delegate) = delegate.as_ref() {
+                    let () = msg_send![app, setServicesProvider: delegate];
+                }
+            }
+        }
+    }
+}
+
+fn dispatch_open_targets(targets: Vec<crate::app::OpenTarget>) {
+    if !targets.is_empty()
+        && let Some(open) = OPEN_HANDLER.get()
+    {
+        open(targets);
+    }
+}
+
+/// 取出 `NSArray<NSURL *>` 中的本地文件路径和 `ssh://` 链接，跳过其他网址。
+///
+/// # Safety
+///
+/// `urls` 必须是元素均为 `NSURL` 的有效 `NSArray`。
+unsafe fn url_targets(urls: &AnyObject) -> Vec<crate::app::OpenTarget> {
+    // SAFETY: 由调用方保证 `urls` 有效；`count`、`objectAtIndex:` 与 `absoluteString` 均为公开 API。
+    unsafe {
+        let count: usize = msg_send![urls, count];
+        (0..count)
+            .filter_map(|i| {
+                let url: *mut AnyObject = msg_send![urls, objectAtIndex: i];
+                let url = url.as_ref()?;
+                if let Some(path) = files::url_path(url) {
+                    return Some(crate::app::OpenTarget::Path(path));
+                }
+                let text: *mut AnyObject = msg_send![url, absoluteString];
+                let text = files::rust_string(text.as_ref()?)?;
+                text.get(..6)
+                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case("ssh://"))
+                    .then_some(crate::app::OpenTarget::SshUrl(text))
+            })
+            .collect()
+    }
+}
+
+/// 取出 `NSArray<NSURL *>` 中的本地文件路径。
+///
+/// # Safety
+///
+/// `urls` 必须是元素均为 `NSURL` 的有效 `NSArray`。
+unsafe fn file_paths(urls: &AnyObject) -> Vec<PathBuf> {
+    // SAFETY: 由调用方保证 `urls` 有效；`count` 与 `objectAtIndex:` 为 `NSArray` 公开方法。
+    unsafe {
+        let count: usize = msg_send![urls, count];
+        (0..count)
+            .filter_map(|i| {
+                let url: *mut AnyObject = msg_send![urls, objectAtIndex: i];
+                files::url_path(url.as_ref()?)
+            })
+            .collect()
+    }
+}
+
+/// 从服务剪贴板读取本地文件路径。
+///
+/// # Safety
+///
+/// `pasteboard` 必须是有效的 `NSPasteboard`。
+unsafe fn service_paths(pasteboard: &AnyObject) -> Vec<PathBuf> {
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {
+        static NSPasteboardURLReadingFileURLsOnlyKey: &'static AnyObject;
+    }
+
+    // SAFETY: 使用 AppKit 公开 API 读取文件 URL；选项限定只返回 `NSURL` 文件链接。
+    unsafe {
+        let classes: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: class!(NSURL)];
+        let yes: *mut AnyObject = msg_send![class!(NSNumber), numberWithBool: Bool::YES];
+        let options: *mut AnyObject = msg_send![
+            class!(NSDictionary),
+            dictionaryWithObject: yes,
+            forKey: NSPasteboardURLReadingFileURLsOnlyKey
+        ];
+        let urls: *mut AnyObject =
+            msg_send![pasteboard, readObjectsForClasses: classes, options: options];
+        urls.as_ref()
+            .map(|urls| file_paths(urls))
+            .unwrap_or_default()
+    }
+}
+
+/// Tinc 的默认 Bundle ID（开发态直接运行二进制时作兜底）。
+const TINC_BUNDLE_ID: &str = "com.deeix.tinc";
+/// macOS 系统「终端」的 Bundle ID。
+const APPLE_TERMINAL_BUNDLE_ID: &str = "com.apple.Terminal";
+/// Launch Services `kLSRolesAll`。
+const LS_ROLES_ALL: u32 = 0xFFFF_FFFF;
+/// 设为默认终端时一并绑定的终端文件类型。
+const DEFAULT_TERMINAL_UTIS: [&str; 2] = [
+    "com.apple.terminal.shell-script",
+    "public.unix-executable",
+];
+
+#[link(name = "CoreServices", kind = "framework")]
+unsafe extern "C" {
+    fn LSCopyDefaultRoleHandlerForContentType(
+        content_type: *const AnyObject,
+        role: u32,
+    ) -> *mut AnyObject;
+    fn LSSetDefaultRoleHandlerForContentType(
+        content_type: *const AnyObject,
+        role: u32,
+        handler_bundle_id: *const AnyObject,
+    ) -> i32;
+    fn LSCopyDefaultHandlerForURLScheme(url_scheme: *const AnyObject) -> *mut AnyObject;
+    fn LSSetDefaultHandlerForURLScheme(
+        url_scheme: *const AnyObject,
+        handler_bundle_id: *const AnyObject,
+    ) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(cf: *const AnyObject);
+}
+
+fn current_bundle_id() -> String {
+    // SAFETY: `NSBundle.mainBundle.bundleIdentifier` 为 Foundation 公开 API。
+    unsafe {
+        let bundle: *mut AnyObject = msg_send![class!(NSBundle), mainBundle];
+        bundle
+            .as_ref()
+            .and_then(|b| {
+                let id: *mut AnyObject = msg_send![b, bundleIdentifier];
+                files::rust_string(id.as_ref()?)
+            })
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| TINC_BUNDLE_ID.to_owned())
+    }
+}
+
+fn copy_cf_string(raw: *mut AnyObject) -> Option<String> {
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: `raw` 由 `LSCopy*` 返回且非空，归调用方所有，拷贝后立即 `CFRelease`。
+    unsafe {
+        let text = raw.as_ref().and_then(|s| files::rust_string(s));
+        CFRelease(raw.cast_const());
+        text
+    }
+}
+
+/// 检查 Tinc 当前是否为系统默认终端（`.command` 与 `ssh://` 均指向本应用）。
+pub fn is_default_terminal() -> bool {
+    let target = current_bundle_id();
+    let Some(command_uti) = ns_string(DEFAULT_TERMINAL_UTIS[0]) else {
+        return false;
+    };
+    let Some(ssh_scheme) = ns_string("ssh") else {
+        return false;
+    };
+    // SAFETY: `NSString` 与 `CFStringRef` 免费桥接，调用期间有效；返回值通过 `copy_cf_string` 释放。
+    unsafe {
+        let uti_handler = copy_cf_string(LSCopyDefaultRoleHandlerForContentType(
+            Retained::as_ptr(&command_uti),
+            LS_ROLES_ALL,
+        ));
+        let ssh_handler = copy_cf_string(LSCopyDefaultHandlerForURLScheme(Retained::as_ptr(
+            &ssh_scheme,
+        )));
+        uti_handler.is_some_and(|h| h.eq_ignore_ascii_case(&target))
+            && ssh_handler.is_some_and(|h| h.eq_ignore_ascii_case(&target))
+    }
+}
+
+/// 将 Tinc 设为系统默认终端（`make_default = true`）或恢复为系统「终端」（`false`）。
+///
+/// 绑定/恢复范围：`.command`（`com.apple.terminal.shell-script`）、Unix 可执行文件
+/// （`public.unix-executable`）与 `ssh://` 链接；返回是否全部设置成功。
+pub fn set_default_terminal(make_default: bool) -> bool {
+    let bundle_id = if make_default {
+        current_bundle_id()
+    } else {
+        APPLE_TERMINAL_BUNDLE_ID.to_owned()
+    };
+    let Some(handler) = ns_string(&bundle_id) else {
+        return false;
+    };
+    let mut ok = true;
+    for uti in DEFAULT_TERMINAL_UTIS {
+        if let Some(uti_ns) = ns_string(uti) {
+            // SAFETY: `NSString` 与 `CFStringRef` 免费桥接，在调用期间有效。
+            let status = unsafe {
+                LSSetDefaultRoleHandlerForContentType(
+                    Retained::as_ptr(&uti_ns),
+                    LS_ROLES_ALL,
+                    Retained::as_ptr(&handler),
+                )
+            };
+            if status != 0 {
+                ok = false;
+            }
+        }
+    }
+    if let Some(ssh_ns) = ns_string("ssh") {
+        // SAFETY: `NSString` 与 `CFStringRef` 免费桥接，在调用期间有效。
+        let status = unsafe {
+            LSSetDefaultHandlerForURLScheme(
+                Retained::as_ptr(&ssh_ns),
+                Retained::as_ptr(&handler),
+            )
+        };
+        if status != 0 {
+            ok = false;
+        }
+    }
+    ok
+}
+
 /// 安装 macOS 原生菜单栏、程序坞菜单及无窗口点击 Dock 重开处理。
 ///
 /// 应在事件循环启动后（`resumed` 内）调用一次；重复调用会被忽略。
