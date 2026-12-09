@@ -1,6 +1,6 @@
-//! 独立的 Tinc 会话状态持久化（`tinc-state.json`）。
+//! Tinc 独立会话状态持久化（`state.json`）。
 //!
-//! 与 Winc 的 `state.json` 互相独立，仅保存 Tinc 的窗口大小/位置、多标签与拆分终端树。
+//! 存放于 Tinc 独立配置目录中，仅保存 Tinc 的窗口大小/位置、多标签与拆分终端树。
 
 use std::path::PathBuf;
 
@@ -46,13 +46,13 @@ pub(crate) struct TincState {
     pub tabs: Vec<SavedTab>,
 }
 
-/// 返回 `tinc-state.json` 的存放路径（与 `config.json` 同目录）。
+/// 返回 Tinc 独立会话状态文件 `state.json` 的存放路径。
 pub(crate) fn state_path() -> Option<PathBuf> {
-    Some(winc_config::config_path()?.parent()?.join("tinc-state.json"))
+    crate::paths::state_path()
 }
 
 impl TincState {
-    /// 从 `tinc-state.json` 读取上次保存的会话；不存在或解析失败时返回默认值。
+    /// 从 `state.json` 读取上次保存的会话；不存在或解析失败时返回默认值。
     pub(crate) fn load() -> Self {
         let Some(path) = state_path() else {
             return Self::default();
@@ -120,7 +120,7 @@ impl TincState {
         }
     }
 
-    /// 将当前会话状态写入 `tinc-state.json`。
+    /// 将当前会话状态写入 `state.json`。
     pub(crate) fn save(&self) {
         let Some(path) = state_path() else {
             return;
