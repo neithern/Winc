@@ -29,11 +29,11 @@ pub enum MenuCommand {
     Find,
     /// 清屏与回滚（`⌘K`）。
     Clear,
-    /// 放大终端字号（`⌘+`）。
+    /// 放大窗口缩放（`⌘+`）。
     ZoomIn,
-    /// 缩小终端字号（`⌘-`）。
+    /// 缩小窗口缩放（`⌘-`）。
     ZoomOut,
-    /// 重置终端字号（`⌘0`）。
+    /// 恢复窗口实际大小（`⌘0`）。
     ZoomReset,
     /// 切换到上一个标签（`⇧⌘[`）。
     PrevTab,
@@ -65,6 +65,12 @@ pub enum MenuCommand {
     CopyOutput(u32),
     /// 重新运行指定命令块 ID 的命令。
     RerunCommand(u32),
+    /// 将界面字体恢复为系统默认。
+    UiFontDefault,
+    /// 将界面主字体设为 [`cpui_render::installed_fonts`] 中的指定下标。
+    UiFont(usize),
+    /// 切换界面后备字体（[`cpui_render::installed_fonts`] 中的指定下标）。
+    UiFallbackFont(usize),
 }
 
 const RENAME_BASE: isize = 10_000;
@@ -73,6 +79,8 @@ const SHELL_BASE: isize = 30_000;
 const COPY_CMD_BASE: isize = 100_000;
 const COPY_OUT_BASE: isize = 200_000;
 const RERUN_CMD_BASE: isize = 300_000;
+const UI_FONT_BASE: isize = 400_000;
+const UI_FALLBACK_FONT_BASE: isize = 500_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -103,17 +111,26 @@ impl MenuCommand {
             Self::FoldOutput => 23,
             Self::UnfoldOutput => 24,
             Self::NextAttention => 25,
+            Self::UiFontDefault => 26,
             Self::RenameTab(i) => RENAME_BASE + i as isize,
             Self::CloseTab(i) => CLOSE_BASE + i as isize,
             Self::NewTabWithShell(i) => SHELL_BASE + i as isize,
             Self::CopyCommand(id) => COPY_CMD_BASE + id as isize,
             Self::CopyOutput(id) => COPY_OUT_BASE + id as isize,
             Self::RerunCommand(id) => RERUN_CMD_BASE + id as isize,
+            Self::UiFont(i) => UI_FONT_BASE + i as isize,
+            Self::UiFallbackFont(i) => UI_FALLBACK_FONT_BASE + i as isize,
         }
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= UI_FALLBACK_FONT_BASE {
+            return Some(Self::UiFallbackFont((tag - UI_FALLBACK_FONT_BASE) as usize));
+        }
+        if tag >= UI_FONT_BASE {
+            return Some(Self::UiFont((tag - UI_FONT_BASE) as usize));
+        }
         if tag >= RERUN_CMD_BASE {
             return Some(Self::RerunCommand((tag - RERUN_CMD_BASE) as u32));
         }
@@ -158,6 +175,7 @@ impl MenuCommand {
             23 => Self::FoldOutput,
             24 => Self::UnfoldOutput,
             25 => Self::NextAttention,
+            26 => Self::UiFontDefault,
             _ => return None,
         })
     }
@@ -172,4 +190,29 @@ pub struct ContextItem {
     pub command: MenuCommand,
     /// 是否可点击。
     pub enabled: bool,
+}
+
+/// 支持勾选状态与子菜单的原生弹出菜单条目。
+#[derive(Debug, Clone)]
+pub enum PopupEntry {
+    /// 可点击菜单项。
+    Item {
+        /// 菜单标题。
+        title: std::borrow::Cow<'static, str>,
+        /// 点击后触发的命令。
+        command: MenuCommand,
+        /// 是否可点击。
+        enabled: bool,
+        /// 是否显示勾选标记。
+        checked: bool,
+    },
+    /// 分隔线。
+    Separator,
+    /// 子菜单。
+    Submenu {
+        /// 子菜单标题。
+        title: std::borrow::Cow<'static, str>,
+        /// 子菜单条目。
+        items: Vec<PopupEntry>,
+    },
 }
