@@ -4,7 +4,7 @@
 pub mod preview;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
 pub mod settings;
-/// 独立会话状态持久化（`tinc-state.json`）。
+/// 独立会话状态持久化（`state.json`）。
 pub mod state;
 /// 终端会话、光标规则与拆分管理。
 pub mod terminal;
@@ -36,7 +36,7 @@ use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
 use crate::field::{TextField, Unit as FieldUnit};
 use crate::menu::MenuCommand;
 use crate::theme::{
-    CODE_FONT, Palette, TAB_HEIGHT, TERMINAL_FONT, TOP_BAR, TRAFFIC_LIGHTS_END, Themes, ViewFonts,
+    Palette, TAB_HEIGHT, TERMINAL_FONT, TOP_BAR, TRAFFIC_LIGHTS_END, Themes, ViewFonts,
 };
 use terminal::{
     Point, SETTLE, Selection, ShellChoice, TabEnd, TermTab, Unit, ViewRow, col_at, insert_pane,
@@ -302,7 +302,7 @@ pub struct TincApp {
     pub renderer: Option<Renderer>,
     /// 字体系统与字形缓存。
     pub font_system: FontSystem,
-    /// 用户配置（与 Winc 共用 `config.json`）。
+    /// Tinc 独立用户配置（`config.json`）。
     pub config: Config,
     /// 上次从文件读写时的配置快照（用于增量写回 `config.json`）。
     saved_config: Config,
@@ -676,9 +676,33 @@ impl TincApp {
         }
     }
 
+    /// 按当前配置重新加载字体系统（有渲染器时就地更新，共用字体的窗口同步生效）。
+    fn apply_fonts(&mut self) -> Result<(), String> {
+        let fonts = build_font_set(&self.config);
+        match &mut self.renderer {
+            Some(renderer) => renderer
+                .set_fonts(&fonts)
+                .map_err(|err| format!("加载字体失败：{err}"))?,
+            None => {
+                self.font_system =
+                    FontSystem::new(&fonts).map_err(|err| format!("加载字体失败：{err}"))?;
+            }
+        }
+        Ok(())
+    }
+
     /// 采用新配置（本窗口修改或从其他窗口同步）。
     pub fn adopt_config(&mut self, config: Config) {
+        let fonts_changed = self.config.ui_font != config.ui_font
+            || self.config.ui_font_weight != config.ui_font_weight
+            || self.config.terminal_font != config.terminal_font
+            || self.config.terminal_font_weight != config.terminal_font_weight
+            || self.config.editor_font != config.editor_font
+            || self.config.editor_font_weight != config.editor_font_weight;
         self.config = config;
+        if fonts_changed {
+            let _ = self.apply_fonts();
+        }
         self.fonts = ViewFonts::of(&self.config);
         self.metrics = TextMetrics::of(&self.font_system, &self.fonts);
         if let Some(renderer) = &mut self.renderer {
@@ -691,9 +715,9 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 将本窗口的配置变更增量写回共享 `config.json` 并广播给其他窗口。
+    /// 将本窗口的配置变更增量写回 Tinc 独立的 `config.json` 并广播给其他窗口。
     fn save_config(&mut self) {
-        if let Some(path) = winc_config::config_path()
+        if let Some(path) = crate::paths::config_path()
             && let Ok(saved) = self.config.save_to(&path, &self.saved_config)
         {
             self.saved_config = saved.config.clone();
@@ -704,7 +728,7 @@ impl TincApp {
         (self.notify_config)();
     }
 
-    /// 将当前窗口大小/位置、多标签与拆分状态保存到 `tinc-state.json`。
+    /// 将当前窗口大小/位置、多标签与拆分状态保存到 `state.json`。
     pub fn save_state(&mut self) {
         let window = self.window_frame_now();
         let mut saved_tabs = Vec::new();
@@ -750,20 +774,26 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 调整终端字号（`delta` 为 0 时重置为默认）。
-    fn adjust_terminal_font_size(&mut self, delta: f32) {
-        let next = if delta == 0.0 {
-            self.config.terminal_size.unwrap_or(CODE_FONT)
-        } else {
-            (self.fonts.terminal + delta).clamp(8.0, 32.0)
+    /// 按档位（[`settings::ZOOM_STEPS`]）放大或缩小整个窗口（`up` 为 `Some(true)` 时放大，
+    /// `Some(false)` 时缩小，`None` 时还原为 100%），改动立即生效并写回配置。
+    fn step_zoom(&mut self, up: Option<bool>) {
+        let current = self.config.ui_zoom.unwrap_or(100);
+        let next = match up {
+            Some(true) => settings::ZOOM_STEPS.into_iter().find(|&zoom| zoom > current),
+            Some(false) => settings::ZOOM_STEPS
+                .into_iter()
+                .rev()
+                .find(|&zoom| zoom < current),
+            None => Some(100),
         };
-        if (next - self.fonts.terminal).abs() < 0.01 {
+        let Some(next) = next else {
+            return;
+        };
+        if next == current {
             return;
         }
-        self.fonts = ViewFonts::new(self.fonts.code, self.fonts.ui, next);
-        self.metrics = TextMetrics::of(&self.font_system, &self.fonts);
-        self.sync_terminal_sizes();
-        self.request_redraw();
+        self.config.ui_zoom = (next != 100).then_some(next);
+        self.save_config();
     }
 
     /// 启动 `winc-pty` 辅助进程。
@@ -2966,15 +2996,15 @@ impl TincApp {
                         return;
                     }
                     "=" | "+" => {
-                        self.adjust_terminal_font_size(1.0);
+                        self.step_zoom(Some(true));
                         return;
                     }
                     "-" => {
-                        self.adjust_terminal_font_size(-1.0);
+                        self.step_zoom(Some(false));
                         return;
                     }
                     "0" => {
-                        self.adjust_terminal_font_size(0.0);
+                        self.step_zoom(None);
                         return;
                     }
                     "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if !m.alt_key() => {
@@ -3686,6 +3716,12 @@ impl TincApp {
                             self.reset_blink();
                             self.request_redraw();
                         }
+                        settings::HitEffect::OpenUiFontMenu => {
+                            if self.focus == Focus::SettingsSearch {
+                                self.focus = Focus::Terminal;
+                            }
+                            self.show_ui_font_menu();
+                        }
                         #[cfg(target_os = "macos")]
                         settings::HitEffect::ToggleDefaultTerminal => {
                             let next = !self.settings.default_terminal;
@@ -4152,9 +4188,9 @@ impl TincApp {
                     client.send(&ToHelper::Clear { tab: tab.id });
                 }
             }
-            MenuCommand::ZoomIn => self.adjust_terminal_font_size(1.0),
-            MenuCommand::ZoomOut => self.adjust_terminal_font_size(-1.0),
-            MenuCommand::ZoomReset => self.adjust_terminal_font_size(0.0),
+            MenuCommand::ZoomIn => self.step_zoom(Some(true)),
+            MenuCommand::ZoomOut => self.step_zoom(Some(false)),
+            MenuCommand::ZoomReset => self.step_zoom(None),
             MenuCommand::PrevTab => self.cycle_tab(false),
             MenuCommand::NextTab => self.cycle_tab(true),
             MenuCommand::PrevPane => self.cycle_pane(false),
@@ -4171,8 +4207,54 @@ impl TincApp {
             MenuCommand::CopyCommand(id) => self.copy_block_command(id),
             MenuCommand::CopyOutput(id) => self.copy_block_output(id),
             MenuCommand::RerunCommand(id) => self.rerun_block_command(id),
+            MenuCommand::UiFontDefault => self.apply_ui_font(None),
+            MenuCommand::UiFont(i) => {
+                if let Some(family) = cpui_render::installed_fonts().get(i) {
+                    let next = settings::choose_ui_primary_font(
+                        self.config.ui_font.as_deref(),
+                        &family.name,
+                    );
+                    self.apply_ui_font(Some(next));
+                }
+            }
+            MenuCommand::UiFallbackFont(i) => {
+                if let Some(family) = cpui_render::installed_fonts().get(i)
+                    && let Some(next) = settings::toggle_ui_fallback_font(
+                        self.config.ui_font.as_deref(),
+                        &family.name,
+                    )
+                {
+                    self.apply_ui_font(Some(next));
+                }
+            }
         }
     }
+
+    fn apply_ui_font(&mut self, value: Option<String>) {
+        if configured_fonts(&value)
+            .into_iter()
+            .any(|spec| spec.check().is_err())
+        {
+            return;
+        }
+        self.config.ui_font = value;
+        self.save_config();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn show_ui_font_menu(&mut self) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let Some(rect) = self.settings.rect_of(settings::Hit::UiFontMenu) else {
+            return;
+        };
+        let entries = settings::ui_font_menu_entries(self.config.ui_font.as_deref());
+        crate::macos::popup_menu(&window, rect.x, rect.bottom() + 9.0, &entries);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn show_ui_font_menu(&mut self) {}
 
     #[cfg(target_os = "macos")]
     fn show_shell_menu(&mut self, x: f32, y: f32) {
@@ -4636,10 +4718,20 @@ pub fn build_font_set(config: &Config) -> FontSet {
     let mut fonts = FontSet::default();
     fonts.mono = mono;
     fonts.ui = ui;
+    fonts.weights.ui = FontWeight(
+        config
+            .ui_font_weight
+            .unwrap_or(settings::DEFAULT_FONT_WEIGHT),
+    );
+    fonts.weights.mono = FontWeight(
+        config
+            .editor_font_weight
+            .unwrap_or(settings::DEFAULT_FONT_WEIGHT),
+    );
     let weight = config
         .terminal_font_weight
         .or(config.editor_font_weight)
-        .unwrap_or(Config::FONT_WEIGHT);
+        .unwrap_or(settings::DEFAULT_FONT_WEIGHT);
     let stack = FontStack::monospaced(terminal).weight(FontWeight(weight));
     let _ = fonts.add(stack);
     fonts
@@ -4758,7 +4850,7 @@ fn integration_dir(config: &Config) -> Option<Vec<u8>> {
     if config.terminal_shell_integration == Some(false) {
         return None;
     }
-    let path = winc_config::config_path()?.parent()?.join("shell");
+    let path = crate::paths::shell_dir()?;
     Some(os_bytes(path.as_os_str()))
 }
 
