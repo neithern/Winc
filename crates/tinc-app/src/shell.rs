@@ -38,6 +38,9 @@ pub enum TincEvent {
     /// 访达「打开方式」、拖到程序坞、`ssh://` 链接或「服务 → 在 Tinc 中打开」交来的目标。
     #[cfg(target_os = "macos")]
     OpenTargets(Vec<OpenTarget>),
+    /// 后台 macOS 管理员授权安装/卸载 `/usr/local/bin/tinc` 完成。
+    #[cfg(target_os = "macos")]
+    ShellCommandDone(u32, crate::shell_command::Done),
 }
 
 struct WindowSlot {
@@ -169,6 +172,13 @@ impl TincShell {
         let notify_config = Arc::new(move || {
             let _ = cfg_proxy.send_event(TincEvent::ConfigChanged(key));
         });
+        #[cfg(target_os = "macos")]
+        let notify_shell_command = {
+            let sc_proxy = self.proxy.clone();
+            Arc::new(move |done| {
+                let _ = sc_proxy.send_event(TincEvent::ShellCommandDone(key, done));
+            })
+        };
         let restored = self.initial_state.take();
         let frame = if self.config.restore_window == Some(false) {
             None
@@ -184,6 +194,8 @@ impl TincShell {
             wake,
             open_window,
             notify_config,
+            #[cfg(target_os = "macos")]
+            notify_shell_command,
             restored,
         );
         #[allow(unused_mut)]
@@ -400,6 +412,42 @@ impl TincShell {
                 };
                 let _ = reply.send(resp);
             }
+            IpcRequest::Preview {
+                pane,
+                paths,
+                title,
+                close,
+            } => {
+                if self.windows.is_empty() {
+                    if close {
+                        let _ = reply.send(r#"{"ok":true,"closed":true}"#.to_owned());
+                        return;
+                    }
+                    self.spawn_window(event_loop);
+                }
+                let target = if let Some(id) = pane {
+                    self.windows
+                        .iter_mut()
+                        .find(|s| s.app.ipc_has_pane(id))
+                        .map(|s| &mut s.app)
+                } else {
+                    self.target_window_mut()
+                };
+                let Some(app) = target else {
+                    let _ = reply.send(crate::ipc::json_error("无可用窗口"));
+                    return;
+                };
+                if close {
+                    app.close_preview();
+                    let _ = reply.send(r#"{"ok":true,"closed":true}"#.to_owned());
+                } else {
+                    let resolved: Vec<std::path::PathBuf> =
+                        paths.into_iter().map(std::path::PathBuf::from).collect();
+                    let count = resolved.len();
+                    app.open_preview(resolved, title);
+                    let _ = reply.send(format!(r#"{{"ok":true,"count":{count}}}"#));
+                }
+            }
         }
     }
 
@@ -480,6 +528,12 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 }
                 if let Some(app) = self.target_window_mut() {
                     app.open_targets(&targets);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            TincEvent::ShellCommandDone(key, done) => {
+                if let Some(slot) = self.windows.iter_mut().find(|s| s.key == key) {
+                    slot.app.on_shell_command_done(done);
                 }
             }
         }
@@ -577,6 +631,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
 
 /// 启动 Tinc 事件循环。
 pub fn run() {
+    crate::shell_command::enter_real_path();
     let config = winc_config::config_path()
         .and_then(|path| Config::reload_from(&path).map(|(c, _)| c))
         .unwrap_or_default();
