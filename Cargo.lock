@@ -2878,6 +2878,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinc"
+version = "0.0.0"
+dependencies = [
+ "tinc-app",
+]
+
+[[package]]
+name = "tinc-app"
+version = "0.0.0"
+dependencies = [
+ "arboard",
+ "cpui-icons",
+ "cpui-render",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "roxmltree",
+ "tinc-stub-backend",
+ "tinc-stub-editor",
+ "tinc-stub-syntax",
+ "unicode-segmentation",
+ "winc-config",
+ "winc-core",
+ "winc-emoji",
+ "winc-i18n",
+ "winc-pty",
+ "winc-version",
+ "winit",
+]
+
+[[package]]
+name = "tinc-stub-backend"
+version = "0.0.0"
+
+[[package]]
+name = "tinc-stub-editor"
+version = "0.0.0"
+
+[[package]]
+name = "tinc-stub-syntax"
+version = "0.0.0"
+
+[[package]]
 name = "tiny-skia"
 version = "0.11.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,0 +1,171 @@
+//! 菜单命令定义（跨平台，供顶部菜单栏与右键菜单共用）。
+
+/// Tinc 菜单栏与右键菜单可触发的命令。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuCommand {
+    /// 打开设置浮层（`⌘,`）。
+    Settings,
+    /// 打开设置的「快捷键」页。
+    Shortcuts,
+    /// 打开设置的「关于」页。
+    About,
+    /// 新建终端标签（`⌘T`）。
+    NewTab,
+    /// 新建独立终端窗口（`⌘N`）。
+    NewWindow,
+    /// 向右拆分当前终端（`⌘D`）。
+    SplitRight,
+    /// 关闭当前窗格或标签（`⌘W`）。
+    ClosePane,
+    /// 关闭当前窗口（`⇧⌘W`）。
+    CloseWindow,
+    /// 复制（`⌘C`）。
+    Copy,
+    /// 粘贴（`⌘V`）。
+    Paste,
+    /// 全选（`⌘A`）。
+    SelectAll,
+    /// 打开查找条（`⌘F`）。
+    Find,
+    /// 清屏与回滚（`⌘K`）。
+    Clear,
+    /// 放大终端字号（`⌘+`）。
+    ZoomIn,
+    /// 缩小终端字号（`⌘-`）。
+    ZoomOut,
+    /// 重置终端字号（`⌘0`）。
+    ZoomReset,
+    /// 切换到上一个标签（`⇧⌘[`）。
+    PrevTab,
+    /// 切换到下一个标签（`⇧⌘]`）。
+    NextTab,
+    /// 切换到上一个拆分窗格（`⌘[`）。
+    PrevPane,
+    /// 切换到下一个拆分窗格（`⌘]`）。
+    NextPane,
+    /// 跳转到上一个命令块（`⌘↑`）。
+    PrevBlock,
+    /// 跳转到下一个命令块（`⌘↓`）。
+    NextBlock,
+    /// 折叠当前或最近命令块的输出（`⌥⌘[`）。
+    FoldOutput,
+    /// 展开当前或最近命令块的输出（`⌥⌘]`）。
+    UnfoldOutput,
+    /// 重命名指定下标的标签。
+    RenameTab(usize),
+    /// 关闭指定下标的标签。
+    CloseTab(usize),
+    /// 使用指定下标的本地 Shell 新建标签。
+    NewTabWithShell(usize),
+    /// 复制指定命令块 ID 的命令文本。
+    CopyCommand(u32),
+    /// 复制指定命令块 ID 的输出文本。
+    CopyOutput(u32),
+    /// 重新运行指定命令块 ID 的命令。
+    RerunCommand(u32),
+}
+
+const RENAME_BASE: isize = 10_000;
+const CLOSE_BASE: isize = 20_000;
+const SHELL_BASE: isize = 30_000;
+const COPY_CMD_BASE: isize = 100_000;
+const COPY_OUT_BASE: isize = 200_000;
+const RERUN_CMD_BASE: isize = 300_000;
+
+impl MenuCommand {
+    /// 编码为 `NSMenuItem.tag` 使用的整数编号。
+    pub fn to_tag(self) -> isize {
+        match self {
+            Self::Settings => 1,
+            Self::Shortcuts => 2,
+            Self::About => 3,
+            Self::NewTab => 4,
+            Self::NewWindow => 5,
+            Self::SplitRight => 6,
+            Self::ClosePane => 7,
+            Self::CloseWindow => 8,
+            Self::Copy => 9,
+            Self::Paste => 10,
+            Self::SelectAll => 11,
+            Self::Find => 12,
+            Self::Clear => 13,
+            Self::ZoomIn => 14,
+            Self::ZoomOut => 15,
+            Self::ZoomReset => 16,
+            Self::PrevTab => 17,
+            Self::NextTab => 18,
+            Self::PrevPane => 19,
+            Self::NextPane => 20,
+            Self::PrevBlock => 21,
+            Self::NextBlock => 22,
+            Self::FoldOutput => 23,
+            Self::UnfoldOutput => 24,
+            Self::RenameTab(i) => RENAME_BASE + i as isize,
+            Self::CloseTab(i) => CLOSE_BASE + i as isize,
+            Self::NewTabWithShell(i) => SHELL_BASE + i as isize,
+            Self::CopyCommand(id) => COPY_CMD_BASE + id as isize,
+            Self::CopyOutput(id) => COPY_OUT_BASE + id as isize,
+            Self::RerunCommand(id) => RERUN_CMD_BASE + id as isize,
+        }
+    }
+
+    /// 从 `NSMenuItem.tag` 解码命令。
+    pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= RERUN_CMD_BASE {
+            return Some(Self::RerunCommand((tag - RERUN_CMD_BASE) as u32));
+        }
+        if tag >= COPY_OUT_BASE {
+            return Some(Self::CopyOutput((tag - COPY_OUT_BASE) as u32));
+        }
+        if tag >= COPY_CMD_BASE {
+            return Some(Self::CopyCommand((tag - COPY_CMD_BASE) as u32));
+        }
+        if tag >= SHELL_BASE {
+            return Some(Self::NewTabWithShell((tag - SHELL_BASE) as usize));
+        }
+        if tag >= CLOSE_BASE {
+            return Some(Self::CloseTab((tag - CLOSE_BASE) as usize));
+        }
+        if tag >= RENAME_BASE {
+            return Some(Self::RenameTab((tag - RENAME_BASE) as usize));
+        }
+        Some(match tag {
+            1 => Self::Settings,
+            2 => Self::Shortcuts,
+            3 => Self::About,
+            4 => Self::NewTab,
+            5 => Self::NewWindow,
+            6 => Self::SplitRight,
+            7 => Self::ClosePane,
+            8 => Self::CloseWindow,
+            9 => Self::Copy,
+            10 => Self::Paste,
+            11 => Self::SelectAll,
+            12 => Self::Find,
+            13 => Self::Clear,
+            14 => Self::ZoomIn,
+            15 => Self::ZoomOut,
+            16 => Self::ZoomReset,
+            17 => Self::PrevTab,
+            18 => Self::NextTab,
+            19 => Self::PrevPane,
+            20 => Self::NextPane,
+            21 => Self::PrevBlock,
+            22 => Self::NextBlock,
+            23 => Self::FoldOutput,
+            24 => Self::UnfoldOutput,
+            _ => return None,
+        })
+    }
+}
+
+/// 右键弹出菜单中的一项（`None` 表示分隔线）。
+#[derive(Debug, Clone)]
+pub struct ContextItem {
+    /// 菜单标题。
+    pub title: std::borrow::Cow<'static, str>,
+    /// 点击后触发的命令。
+    pub command: MenuCommand,
+    /// 是否可点击。
+    pub enabled: bool,
+}

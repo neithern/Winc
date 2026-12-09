@@ -1,0 +1,420 @@
+//! 独立多窗口事件循环（基于 `winit` 的 `ApplicationHandler`）。
+
+use std::sync::Arc;
+
+use cpui_render::FontSystem;
+use winc_config::{Config, WindowFrame};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, Position};
+use winit::event::{Ime, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::window::{Window, WindowId};
+
+use crate::app::state::{DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, TincState};
+use crate::app::{TincApp, build_font_set};
+use crate::menu::MenuCommand;
+use crate::theme::Themes;
+
+/// 窗口至少要有该尺寸（逻辑像素）留在显示器内（对齐 Winc `placement::VISIBLE_MARGIN`）。
+const VISIBLE_MARGIN: f64 = 128.0;
+
+/// 发往 Tinc 事件循环的自定义事件。
+#[derive(Debug)]
+pub enum TincEvent {
+    /// 指定窗口的终端辅助进程 `winc-pty` 有新消息到达。
+    Terminal(u32),
+    /// 请求新建一个独立终端窗口（`⌘N`）。
+    NewWindow,
+    /// 指定窗口修改了配置，需同步到其他窗口。
+    ConfigChanged(u32),
+    /// 顶部菜单栏或右键菜单触发的命令。
+    MenuCommand(MenuCommand),
+    /// macOS 字符面板（表情与符号）等在按键外提交的原生文字。
+    #[cfg(target_os = "macos")]
+    NativeText(u32, String),
+}
+
+struct WindowSlot {
+    key: u32,
+    app: TincApp,
+}
+
+/// 校验并计算新建窗口的位置与尺寸（对齐 Winc `app/lifecycle/placement.rs`）。
+fn place_window(
+    frame: Option<WindowFrame>,
+    event_loop: &ActiveEventLoop,
+) -> (f64, f64, Option<Position>, bool) {
+    let monitors: Vec<_> = event_loop
+        .available_monitors()
+        .map(|m| {
+            let (at, size) = (m.position(), m.size());
+            (
+                f64::from(at.x),
+                f64::from(at.y),
+                f64::from(size.width),
+                f64::from(size.height),
+                m.scale_factor(),
+            )
+        })
+        .collect();
+    let primary = monitors
+        .iter()
+        .find(|m| (m.0, m.1) == (0.0, 0.0))
+        .or_else(|| monitors.first());
+
+    let Some(frame) = frame else {
+        let mut width = DEFAULT_WIDTH;
+        let mut height = DEFAULT_HEIGHT;
+        if let Some(&(_, _, sw, sh, scale)) = primary {
+            width = width.min(sw / scale);
+            height = height.min(sh / scale);
+        }
+        return (width.max(MIN_WIDTH), height.max(MIN_HEIGHT), None, false);
+    };
+
+    let margin = VISIBLE_MARGIN * frame.scale;
+    let reachable = |&&(sx, sy, sw, sh, _): &&(f64, f64, f64, f64, f64), (x, y): (f64, f64)| {
+        let right = x + frame.width * frame.scale;
+        let overlap = right.min(sx + sw) - x.max(sx);
+        overlap >= margin && y >= sy && y <= sy + sh - margin
+    };
+    let found = frame
+        .position
+        .and_then(|at| Some((monitors.iter().find(|m| reachable(m, at))?, at)));
+    let screen = found.map(|(m, _)| m).or(primary);
+
+    let mut width = frame.width;
+    let mut height = frame.height;
+    if let Some(&(_, _, sw, sh, scale)) = screen {
+        width = width.min(sw / scale);
+        height = height.min(sh / scale);
+    }
+    let position = found.map(|(_, (x, y))| {
+        if cfg!(target_os = "macos") {
+            LogicalPosition::new(x / frame.scale, y / frame.scale).into()
+        } else {
+            PhysicalPosition::new(x, y).into()
+        }
+    });
+    (
+        width.max(MIN_WIDTH),
+        height.max(MIN_HEIGHT),
+        position,
+        frame.maximized,
+    )
+}
+
+/// Tinc 多窗口应用外壳。
+pub struct TincShell {
+    proxy: EventLoopProxy<TincEvent>,
+    windows: Vec<WindowSlot>,
+    next_key: u32,
+    focused_key: Option<u32>,
+    menus_installed: bool,
+    config: Config,
+    themes: Arc<Themes>,
+    font_system: Option<FontSystem>,
+    initial_state: Option<TincState>,
+}
+
+impl TincShell {
+    fn new(proxy: EventLoopProxy<TincEvent>, config: Config, themes: Arc<Themes>) -> Self {
+        Self {
+            proxy,
+            windows: Vec::new(),
+            next_key: 0,
+            focused_key: None,
+            menus_installed: false,
+            config,
+            themes,
+            font_system: None,
+            initial_state: Some(TincState::load()),
+        }
+    }
+
+    fn spawn_window(&mut self, event_loop: &ActiveEventLoop) {
+        let font_system = match &self.font_system {
+            Some(fs) => fs.clone(),
+            None => match FontSystem::new(&build_font_set(&self.config)) {
+                Ok(fs) => {
+                    self.font_system = Some(fs.clone());
+                    fs
+                }
+                Err(err) => {
+                    eprintln!("tinc: 无法初始化字体系统：{err}");
+                    if self.windows.is_empty() {
+                        event_loop.exit();
+                    }
+                    return;
+                }
+            },
+        };
+        let key = self.next_key;
+        self.next_key += 1;
+        let proxy = self.proxy.clone();
+        let wake = Arc::new(move || {
+            let _ = proxy.send_event(TincEvent::Terminal(key));
+        });
+        let new_window_proxy = self.proxy.clone();
+        let open_window = Arc::new(move || {
+            let _ = new_window_proxy.send_event(TincEvent::NewWindow);
+        });
+        let cfg_proxy = self.proxy.clone();
+        let notify_config = Arc::new(move || {
+            let _ = cfg_proxy.send_event(TincEvent::ConfigChanged(key));
+        });
+        let restored = self.initial_state.take();
+        let frame = if self.config.restore_window == Some(false) {
+            None
+        } else {
+            restored.as_ref().and_then(|s| s.window)
+        };
+        let (width, height, position, maximized) = place_window(frame, event_loop);
+        let mut app = TincApp::new(
+            self.config.clone(),
+            Arc::clone(&self.themes),
+            font_system,
+            wake,
+            open_window,
+            notify_config,
+            restored,
+        );
+        #[allow(unused_mut)]
+        let mut attrs = Window::default_attributes()
+            .with_title("Tinc")
+            .with_inner_size(LogicalSize::new(width, height))
+            .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT))
+            .with_maximized(maximized && cfg!(not(windows)));
+        if let Some(pos) = position {
+            attrs = attrs.with_position(pos);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs = attrs
+                .with_titlebar_transparent(true)
+                .with_title_hidden(true)
+                .with_fullsize_content_view(true);
+        }
+        match event_loop.create_window(attrs) {
+            Ok(window) => {
+                let window = Arc::new(window);
+                window.set_ime_allowed(true);
+                #[cfg(target_os = "macos")]
+                {
+                    crate::macos::keep_title_bar_drags(&window);
+                    let text_proxy = self.proxy.clone();
+                    crate::macos::hook_text_input(&window, move |text| {
+                        let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
+                    });
+                }
+                app.attach_window(window);
+                self.windows.push(WindowSlot { key, app });
+                self.focused_key = Some(key);
+            }
+            Err(err) => {
+                eprintln!("tinc: 无法创建窗口：{err}");
+                if self.windows.is_empty() {
+                    event_loop.exit();
+                }
+            }
+        }
+    }
+
+    fn sync_config_from(&mut self, from_key: u32) {
+        let Some(config) = self
+            .windows
+            .iter()
+            .find(|s| s.key == from_key)
+            .map(|s| s.app.config.clone())
+        else {
+            return;
+        };
+        self.config = config.clone();
+        for slot in &mut self.windows {
+            if slot.key != from_key {
+                slot.app.adopt_config(config.clone());
+            }
+        }
+    }
+
+    fn target_window_mut(&mut self) -> Option<&mut TincApp> {
+        if let Some(key) = self.focused_key
+            && let Some(pos) = self.windows.iter().position(|s| s.key == key)
+        {
+            return Some(&mut self.windows[pos].app);
+        }
+        self.windows.first_mut().map(|s| &mut s.app)
+    }
+
+    fn drop_closed(&mut self, event_loop: &ActiveEventLoop) {
+        for slot in &mut self.windows {
+            if slot.app.should_close {
+                slot.app.save_state();
+            }
+        }
+        self.windows.retain(|slot| !slot.app.should_close);
+        if self.windows.is_empty() {
+            event_loop.exit();
+        }
+    }
+}
+
+impl ApplicationHandler<TincEvent> for TincShell {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.menus_installed {
+            self.menus_installed = true;
+            #[cfg(target_os = "macos")]
+            {
+                let proxy = self.proxy.clone();
+                crate::macos::install_menus(move |cmd| {
+                    let _ = proxy.send_event(TincEvent::MenuCommand(cmd));
+                });
+            }
+        }
+        if self.windows.is_empty() {
+            self.spawn_window(event_loop);
+        }
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: TincEvent) {
+        match event {
+            TincEvent::Terminal(key) => {
+                if let Some(slot) = self.windows.iter_mut().find(|s| s.key == key) {
+                    slot.app.poll_terminal();
+                }
+            }
+            TincEvent::NewWindow => {
+                self.spawn_window(event_loop);
+            }
+            TincEvent::ConfigChanged(key) => {
+                self.sync_config_from(key);
+            }
+            TincEvent::MenuCommand(cmd) => match cmd {
+                MenuCommand::NewWindow => self.spawn_window(event_loop),
+                other => {
+                    if let Some(app) = self.target_window_mut() {
+                        app.execute_menu_command(other);
+                    }
+                }
+            },
+            #[cfg(target_os = "macos")]
+            TincEvent::NativeText(key, text) => {
+                if let Some(slot) = self.windows.iter_mut().find(|s| s.key == key) {
+                    slot.app.on_ime_commit(&text);
+                }
+            }
+        }
+        self.drop_closed(event_loop);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(pos) = self
+            .windows
+            .iter()
+            .position(|s| s.app.window.as_ref().is_some_and(|w| w.id() == id))
+        else {
+            return;
+        };
+        let key = self.windows[pos].key;
+        if matches!(event, WindowEvent::Focused(true)) {
+            self.focused_key = Some(key);
+        }
+        let app = &mut self.windows[pos].app;
+        match event {
+            WindowEvent::CloseRequested => {
+                app.save_state();
+                app.should_close = true;
+            }
+            WindowEvent::Moved(_) => {
+                app.on_moved();
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                app.on_resized();
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                app.apply_system_theme(theme);
+            }
+            WindowEvent::Focused(focused) => {
+                app.on_focus(focused);
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                app.on_modifiers_changed(mods.state());
+            }
+            WindowEvent::DroppedFile(path) => {
+                app.on_dropped_file(&path);
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => {
+                app.track_option_side(&event);
+                #[cfg(target_os = "macos")]
+                let event = crate::macos::with_inserted_text(event);
+                app.on_key(&event);
+            }
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                app.on_ime_preedit(&text, cursor);
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                app.on_ime_commit(&text);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = app.renderer.as_ref().map_or(1.0, |r| r.scale());
+                app.on_cursor_moved(position.x as f32 / scale, position.y as f32 / scale);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                app.on_cursor_left();
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                app.on_mouse_input(state, button);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                app.on_wheel(delta);
+            }
+            WindowEvent::RedrawRequested => {
+                app.redraw();
+            }
+            _ => {}
+        }
+        self.drop_closed(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        let wake = self
+            .windows
+            .iter_mut()
+            .filter_map(|slot| slot.app.next_wake())
+            .min();
+        event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(slot) = self.windows.first_mut() {
+            slot.app.save_state();
+        }
+    }
+}
+
+/// 启动 Tinc 事件循环。
+pub fn run() {
+    let config = winc_config::config_path()
+        .and_then(|path| Config::reload_from(&path).map(|(c, _)| c))
+        .unwrap_or_default();
+    let themes_dir = winc_config::config_path()
+        .and_then(|p| p.parent().map(|dir| dir.join("themes")));
+    let (themes, _) = Themes::load(themes_dir.as_deref());
+    let themes = Arc::new(themes);
+    let event_loop = match EventLoop::<TincEvent>::with_user_event().build() {
+        Ok(el) => el,
+        Err(err) => {
+            eprintln!("tinc: 无法创建事件循环：{err}");
+            return;
+        }
+    };
+    let mut shell = TincShell::new(event_loop.create_proxy(), config, themes);
+    if let Err(err) = event_loop.run_app(&mut shell) {
+        eprintln!("tinc: 事件循环异常退出：{err}");
+    }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "tinc-stub-editor"
+description = "tinc-app 用的轻量 winc-editor 桩包，仅保留终端查找与路径解析所需的最小工具。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
