@@ -696,6 +696,7 @@ fn draw_shortcuts_page(
                 ("新建独立窗口", &[m, "N"]),
                 ("切换上一个 / 下一个标签", &[m, "⇧", "[", " / ", "]"]),
                 ("切换上一个 / 下一个窗格", &[m, "[", " / ", "]"]),
+                ("跳到需要关注的终端", &[m, "⇧", "."]),
             ],
         ),
         (
@@ -857,9 +858,37 @@ fn draw_about_page(
         p.text_muted,
         clip,
     );
+    let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
+    let ai_y = draw_heading(app, frame, x, ai_y, w, "AI 与 Agent 能力", clip);
+    let ai_rows = [
+        ("状态与通知", "OSC 7501 状态条、系统通知与启发式回退"),
+        ("CLI 与控制", "tinc ls / new / split / send / capture / focus"),
+        ("事件驱动等待", "tinc wait 与 send --wait（阻塞保护）"),
+        ("跳转与桥接", "⌘⇧. 跳至待处理终端，tinc hooks / skill 集成"),
+    ];
+    let ai_group = Rect::new(x, ai_y, w, SETTINGS_ROW * ai_rows.len() as f32);
+    frame.rect_clipped(ai_group, RADIUS_CARD, p.group_bg, clip);
+    for (i, (title, desc)) in ai_rows.into_iter().enumerate() {
+        let row = Rect::new(x, ai_y + i as f32 * SETTINGS_ROW, w, SETTINGS_ROW);
+        if i > 0 {
+            draw_separator(frame, p, x, row.y, w, clip);
+        }
+        ui_text(frame, app, row.x + SETTINGS_INSET, row, title, p.text, clip);
+        let dw = frame.measure(Font::ui(app.fonts.ui), desc);
+        ui_text(
+            frame,
+            app,
+            row.right() - SETTINGS_INSET - dw,
+            row,
+            desc,
+            p.text_muted,
+            clip,
+        );
+    }
+
     #[cfg(target_os = "macos")]
     {
-        let y = info.bottom() + SETTINGS_GROUP_GAP;
+        let y = ai_group.bottom() + SETTINGS_GROUP_GAP;
         let y = draw_heading(app, frame, x, y, w, "系统集成", clip);
         let g = Rect::new(x, y, w, SETTINGS_ROW);
         frame.rect_clipped(g, RADIUS_CARD, p.group_bg, clip);
@@ -867,7 +896,7 @@ fn draw_about_page(
         return g.bottom();
     }
     #[cfg(not(target_os = "macos"))]
-    info.bottom()
+    ai_group.bottom()
 }
 
 /// 按 Tinc 自身图标 `assets/icon.svg` 的几何与渐变绘制，支持与 Winc 相同的三层逐层出现动效。
