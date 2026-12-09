@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::{build_release, root, run, sparkle};
 
 #[cfg(unix)]
-mod finder;
+pub(crate) mod finder;
 
 /// 应用的标识。
 ///
@@ -163,31 +163,31 @@ pub fn app_arch(app: &Path) -> Result<String, String> {
 /// dmg 窗口内容区的宽和高（点）。
 ///
 /// 取自调参：640 点宽的内容区里并排放两个图标及其名字，400 点高容纳图标、名字和箭头。
-const WINDOW: (u32, u32) = (640, 400);
+pub(crate) const WINDOW: (u32, u32) = (640, 400);
 /// 标题栏的高度（点）。
 ///
 /// 窗口大小记录含标题栏，所以写进去的高度要加上标题栏高度。该值随系统版本变化，
 /// 这里按 winc 支持的系统版本的标准窗口标题栏高度取 28 点。
 #[cfg(unix)]
-const TITLE_BAR: u32 = 28;
+pub(crate) const TITLE_BAR: u32 = 28;
 /// 背景图的高度（点）：内容区高度加上 80 点余量。各版本系统的标题栏高度不同，
 /// 内容区以外的部分也需要背景，因此比 `WINDOW` 高。
 const BACKGROUND_HEIGHT: u32 = 480;
 /// 窗口左上角在屏幕上的位置（横、纵坐标，点）；超出屏幕时会被移回可见范围。
 #[cfg(unix)]
-const WINDOW_AT: (u32, u32) = (200, 120);
+pub(crate) const WINDOW_AT: (u32, u32) = (200, 120);
 /// 图标的大小（点）；两个图标中心相距 320 点，图标加上名字的宽度小于该间距。
 #[cfg(unix)]
-const ICON_SIZE: f64 = 128.0;
+pub(crate) const ICON_SIZE: f64 = 128.0;
 /// 图标下面名字的字号（点）。
 #[cfg(unix)]
-const TEXT_SIZE: f64 = 12.0;
+pub(crate) const TEXT_SIZE: f64 = 12.0;
 /// winc.app 的图标中心（内容区坐标，点）。
 ///
 /// 比内容区的正中稍高，连同下面的名字整体在视觉上居中。
-const APP_AT: (u32, u32) = (160, 186);
+pub(crate) const APP_AT: (u32, u32) = (160, 186);
 /// 「应用程序」替身的图标中心；背景上的箭头画在两个图标正中间。
-const APPLICATIONS_AT: (u32, u32) = (480, 186);
+pub(crate) const APPLICATIONS_AT: (u32, u32) = (480, 186);
 /// 构建 release 版 `winc.app` 和 `.dmg`，只在 macOS 上可用。
 ///
 /// 签名是本机临时签名（ad-hoc），没有公证，从网上下载的副本首次打开需要用户放行。`signed` 是
@@ -295,7 +295,7 @@ pub fn dmg(signed: Option<&Path>, output: Option<&Path>) -> Result<(), String> {
 /// # Errors
 ///
 /// `PlistBuddy` 无法运行、读不到这一项时返回错误描述。
-fn bundle_version(app: &Path) -> Result<String, String> {
+pub(crate) fn bundle_version(app: &Path) -> Result<String, String> {
     let output = Command::new("/usr/libexec/PlistBuddy")
         .args(["-c", "Print :CFBundleShortVersionString"])
         .arg(app.join("Contents/Info.plist"))
@@ -406,7 +406,7 @@ fn fill_volume(volume: &Path, app: &Path, background: &Path, icon: &Path) -> Res
 ///
 /// 置位后卷使用 `.VolumeIcon.icns` 作为图标。
 #[cfg(unix)]
-const HAS_CUSTOM_ICON: u16 = 0x0400;
+pub(crate) const HAS_CUSTOM_ICON: u16 = 0x0400;
 
 /// 把 `path` 的文件信息（扩展属性 `com.apple.FinderInfo`，32 字节）的标志设为 `flags`。
 ///
@@ -414,7 +414,7 @@ const HAS_CUSTOM_ICON: u16 = 0x0400;
 ///
 /// `xattr` 执行失败时返回原因。
 #[cfg(unix)]
-fn set_finder_flags(path: &Path, flags: u16) -> Result<(), String> {
+pub(crate) fn set_finder_flags(path: &Path, flags: u16) -> Result<(), String> {
     let mut info = [0u8; 32];
     // 文件和目录的标志都在第 8、9 字节。
     info[8..10].copy_from_slice(&flags.to_be_bytes());
@@ -431,7 +431,7 @@ fn set_finder_flags(path: &Path, flags: u16) -> Result<(), String> {
 /// # Errors
 ///
 /// 强制卸载也失败时返回原因。
-fn detach(volume: &Path) -> Result<(), String> {
+pub(crate) fn detach(volume: &Path) -> Result<(), String> {
     for _ in 0..5 {
         let status = Command::new("hdiutil")
             .args(["detach", "-quiet"])
@@ -449,7 +449,7 @@ fn detach(volume: &Path) -> Result<(), String> {
 }
 
 /// 返回目录 `dir` 下所有文件的总字节数（不跟随符号链接）。
-fn dir_size(dir: &Path) -> std::io::Result<u64> {
+pub(crate) fn dir_size(dir: &Path) -> std::io::Result<u64> {
     let mut total = 0;
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -471,7 +471,7 @@ fn dir_size(dir: &Path) -> std::io::Result<u64> {
 /// # Errors
 ///
 /// 渲染、写文件、`tiffutil` 失败时返回原因。
-fn dmg_background(work: &Path, output: &Path) -> Result<(), String> {
+pub(crate) fn dmg_background(work: &Path, output: &Path) -> Result<(), String> {
     let (w, h) = (WINDOW.0, BACKGROUND_HEIGHT);
     let fade = WINDOW.1;
     let (left, y) = APP_AT;
@@ -596,7 +596,7 @@ fn project_icon(work: &Path, output: &Path) -> Result<(), String> {
 }
 
 /// 读取并解析 workspace 根目录下的 SVG 文件 `path`。
-fn load_svg(path: &str) -> Result<winc_preview::image::Picture, String> {
+pub(crate) fn load_svg(path: &str) -> Result<winc_preview::image::Picture, String> {
     let source = root().join(path);
     let text = std::fs::read_to_string(&source)
         .map_err(|e| format!("读不到 {}：{e}", source.display()))?;
@@ -605,7 +605,7 @@ fn load_svg(path: &str) -> Result<winc_preview::image::Picture, String> {
 
 /// 用 `render` 按 [`ICON_SIZES`] 的各个像素尺寸画出图标，经 `iconutil` 合成 `.icns` 写到
 /// `output`；中间文件放在 `work` 下名为 `name` 的 `.iconset` 目录里，完成后删除。
-fn write_icns(
+pub(crate) fn write_icns(
     work: &Path,
     name: &str,
     output: &Path,
