@@ -556,6 +556,87 @@ fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cl
     }
 }
 
+#[cfg(target_os = "macos")]
+fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    use crate::shell_command::InstallStatus;
+
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let status = app.settings.shell_command_status;
+    let busy = app.settings.shell_command_busy;
+
+    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "命令行工具", p.text, clip);
+    let (hint, hint_color): (&str, Color) = if busy {
+        ("正在等待系统授权…", p.accent)
+    } else if let Some((msg, is_err)) = &app.settings.shell_command_notice {
+        (msg.as_str(), if *is_err { p.error } else { p.accent })
+    } else {
+        match status {
+            InstallStatus::Installed => ("已安装至 /usr/local/bin/tinc", p.text_dim),
+            InstallStatus::Outdated => ("已指向旧路径，可更新至当前版本", p.text_dim),
+            InstallStatus::Occupied => ("/usr/local/bin/tinc 已被其他程序占用", p.error),
+            InstallStatus::NotInstalled => ("安装到 /usr/local/bin，供终端与 Agent 调用", p.text_dim),
+        }
+    };
+
+    let btn_label = if busy {
+        "授权中…"
+    } else {
+        match status {
+            InstallStatus::Installed => "卸载命令",
+            InstallStatus::Outdated => "更新 tinc 命令",
+            InstallStatus::Occupied => "已被占用",
+            InstallStatus::NotInstalled => "安装 tinc 命令",
+        }
+    };
+    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
+    let bw = (tw + 20.0).ceil();
+    let btn = Rect::new(
+        row.right() - SETTINGS_INSET - bw,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        bw,
+        SETTINGS_CONTROL_H,
+    );
+
+    let hint_x = end + 10.0;
+    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
+    if hint_max_w > 12.0 {
+        let shown = truncate_end(frame, hint, app.fonts.ui_small, hint_max_w);
+        ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
+    }
+
+    let clickable = !busy && status != InstallStatus::Occupied;
+    let hovered = clickable && app.settings.hover == Some(Hit::ToggleShellCommand);
+    let primary = !busy && matches!(status, InstallStatus::NotInstalled | InstallStatus::Outdated);
+    let fill = if primary {
+        if hovered {
+            p.accent.alpha(0.88)
+        } else {
+            p.accent
+        }
+    } else if hovered {
+        p.hover
+    } else {
+        p.selected_inactive
+    };
+    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    let text_color = if primary {
+        p.editor_bg
+    } else if clickable {
+        p.text
+    } else {
+        p.text_dim
+    };
+    let tx = (btn.x + (btn.w - tw) / 2.0).round();
+    ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
+    if clickable {
+        let hit = btn.intersect(clip);
+        if hit.h > 0.0 && hit.w > 0.0 {
+            app.settings.hits.push((hit, Hit::ToggleShellCommand));
+        }
+    }
+}
+
 fn draw_term_size_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     let size = app.config.terminal_size.unwrap_or(CODE_FONT);
     draw_stepper_row(
@@ -865,6 +946,7 @@ fn draw_about_page(
         ("CLI 与控制", "tinc ls / new / split / send / capture / focus"),
         ("事件驱动等待", "tinc wait 与 send --wait（阻塞保护）"),
         ("跳转与桥接", "⌘⇧. 跳至待处理终端，tinc hooks / skill 集成"),
+        ("高清图片预览", "tinc preview 与 ⌘+点击图片，支持缩放与复制"),
     ];
     let ai_group = Rect::new(x, ai_y, w, SETTINGS_ROW * ai_rows.len() as f32);
     frame.rect_clipped(ai_group, RADIUS_CARD, p.group_bg, clip);
@@ -890,9 +972,13 @@ fn draw_about_page(
     {
         let y = ai_group.bottom() + SETTINGS_GROUP_GAP;
         let y = draw_heading(app, frame, x, y, w, "系统集成", clip);
-        let g = Rect::new(x, y, w, SETTINGS_ROW);
+        let g = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
         frame.rect_clipped(g, RADIUS_CARD, p.group_bg, clip);
-        draw_default_terminal_row(app, frame, g, clip);
+        let r0 = Rect::new(x, y, w, SETTINGS_ROW);
+        draw_default_terminal_row(app, frame, r0, clip);
+        draw_separator(frame, p, x, r0.bottom(), w, clip);
+        let r1 = Rect::new(x, r0.bottom(), w, SETTINGS_ROW);
+        draw_shell_command_row(app, frame, r1, clip);
         return g.bottom();
     }
     #[cfg(not(target_os = "macos"))]

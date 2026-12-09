@@ -1,5 +1,7 @@
 //! Tinc 单窗口应用状态与完整终端交互逻辑（渲染已拆分至 `crate::view`）。
 
+/// 旁路高清图片预览浮层状态与解码缓存。
+pub mod preview;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
 pub mod settings;
 /// 独立会话状态持久化（`tinc-state.json`）。
@@ -352,6 +354,8 @@ pub struct TincApp {
     last_ime_cursor: Option<Rect>,
     /// 设置浮层状态。
     pub(crate) settings: settings::SettingsUi,
+    /// 高清图片预览浮层状态（`tinc preview` 或 `⌘+点击` 本地图片时打开）。
+    pub(crate) preview: Option<preview::PreviewUi>,
     /// 顶栏及查找条命中缓存。
     pub(crate) header_hits: Vec<(Rect, HeaderHit)>,
     /// 当前鼠标悬停的顶栏按钮/标签。
@@ -420,10 +424,14 @@ pub struct TincApp {
     open_window: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳配置已变更（广播给其他窗口）。
     notify_config: Arc<dyn Fn() + Send + Sync>,
+    /// 通知外壳命令行入口授权安装/卸载已完成。
+    #[cfg(target_os = "macos")]
+    notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
 }
 
 impl TincApp {
     /// 创建一个新的 Tinc 窗口状态。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         window_key: u32,
         config: Config,
@@ -432,6 +440,9 @@ impl TincApp {
         wake: Arc<dyn Fn() + Send + Sync>,
         open_window: Arc<dyn Fn() + Send + Sync>,
         notify_config: Arc<dyn Fn() + Send + Sync>,
+        #[cfg(target_os = "macos")] notify_shell_command: Arc<
+            dyn Fn(crate::shell_command::Done) + Send + Sync,
+        >,
         restore_state: Option<state::TincState>,
     ) -> Self {
         let fonts = ViewFonts::of(&config);
@@ -482,6 +493,7 @@ impl TincApp {
             ime_cursor: None,
             last_ime_cursor: None,
             settings: settings::SettingsUi::default(),
+            preview: None,
             header_hits: Vec::new(),
             hover: None,
             tooltip: TooltipState::default(),
@@ -516,6 +528,8 @@ impl TincApp {
             wake,
             open_window,
             notify_config,
+            #[cfg(target_os = "macos")]
+            notify_shell_command,
         }
     }
 
@@ -2565,27 +2579,37 @@ impl TincApp {
             }
         }
         let hit_idx = hit_idx?;
-        let (_, _, uri) = terminal::locate::url_across(&group_lines, hit_idx, col)?;
-        let mut spans = Vec::new();
-        for (idx, &l) in group_nos.iter().enumerate() {
-            let row_cols = usize::from(tab.size.cols);
-            for probe in 0..row_cols {
-                if let Some((s, e, u)) = terminal::locate::url_across(&group_lines, idx, probe)
-                    && u == uri
-                {
-                    spans.push((l, s, e));
-                    break;
+        if let Some((_, _, uri)) = terminal::locate::url_across(&group_lines, hit_idx, col) {
+            let mut spans = Vec::new();
+            for (idx, &l) in group_nos.iter().enumerate() {
+                let row_cols = usize::from(tab.size.cols);
+                for probe in 0..row_cols {
+                    if let Some((s, e, u)) = terminal::locate::url_across(&group_lines, idx, probe)
+                        && u == uri
+                    {
+                        spans.push((l, s, e));
+                        break;
+                    }
                 }
             }
+            if !spans.is_empty() {
+                return Some(HoveredLink {
+                    tab: tab.id,
+                    spans,
+                    uri,
+                });
+            }
         }
-        if spans.is_empty() {
-            return None;
+
+        // 3. 识别本地图片路径（支持绝对路径、~/ 与相对当前窗格 cwd 路径），点击直接在 Tinc 内预览。
+        if let Some((s, e, path)) = local_image_at_col(logical_text(line), col, &tab.cwd) {
+            return Some(HoveredLink {
+                tab: tab.id,
+                spans: vec![(line_no, s, e)],
+                uri: format!("tinc-preview://{}", path.to_string_lossy()),
+            });
         }
-        Some(HoveredLink {
-            tab: tab.id,
-            spans,
-            uri,
-        })
+        None
     }
 
     /// 处理从 Finder 拖入的文件或目录路径：Shell 转义并追加空格后粘贴到当前终端。
@@ -2808,6 +2832,10 @@ impl TincApp {
             m.control_key() && m.shift_key()
         };
 
+        if self.preview.is_some() {
+            self.on_key_preview(event, cmd);
+            return;
+        }
         if cmd && matches!(event.key_without_modifiers(), Key::Character(c) if c.as_str() == ",") {
             if self.settings.open {
                 self.close_settings();
@@ -3014,6 +3042,132 @@ impl TincApp {
         self.ime.field_preedit.clear();
         if self.focus == Focus::SettingsSearch {
             self.focus = Focus::Terminal;
+        }
+    }
+
+    /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口；权限不足时自动弹出 macOS 系统授权对话框。
+    #[cfg(target_os = "macos")]
+    fn toggle_shell_command(&mut self) {
+        use crate::shell_command::{self, Done, InstallStatus, Outcome};
+
+        if self.settings.shell_command_busy {
+            return;
+        }
+        let Some(placement) = shell_command::placement() else {
+            return;
+        };
+        let installing = self.settings.shell_command_status != InstallStatus::Installed;
+        let outcome = if installing {
+            shell_command::install(&placement)
+        } else {
+            shell_command::uninstall(&placement)
+        };
+        if outcome == Outcome::Denied {
+            self.settings.shell_command_busy = true;
+            self.settings.shell_command_notice = None;
+            let notify = Arc::clone(&self.notify_shell_command);
+            let _ = std::thread::Builder::new()
+                .name("tinc-shell-cmd".to_owned())
+                .spawn(move || {
+                    let outcome = shell_command::run_authorized(&placement, installing);
+                    notify(Done { outcome });
+                });
+            self.request_redraw();
+            return;
+        }
+        self.on_shell_command_done(Done { outcome: Some(outcome) });
+    }
+
+    /// 处理 `/usr/local/bin/tinc` 安装或卸载结果并刷新「关于」页状态与提示。
+    #[cfg(target_os = "macos")]
+    pub(crate) fn on_shell_command_done(&mut self, done: crate::shell_command::Done) {
+        use crate::shell_command::{self, Outcome};
+
+        self.settings.shell_command_busy = false;
+        self.settings.shell_command_status = shell_command::current_status();
+        self.settings.shell_command_notice = done.outcome.map(|outcome| match outcome {
+            Outcome::Installed => ("已安装至 /usr/local/bin/tinc".to_owned(), false),
+            Outcome::Uninstalled => ("已卸载 /usr/local/bin/tinc".to_owned(), false),
+            Outcome::NotInstalled => ("尚未安装 tinc 命令".to_owned(), false),
+            Outcome::Occupied => ("/usr/local/bin/tinc 已被其他程序占用".to_owned(), true),
+            Outcome::Denied => ("权限不足，未能写入 /usr/local/bin".to_owned(), true),
+            Outcome::Failed(err) => (format!("操作失败：{err}"), true),
+        });
+        self.request_redraw();
+    }
+
+    /// 打开高清图片预览浮层（可预览单张或多张本地图片）。
+    pub fn open_preview(&mut self, paths: Vec<PathBuf>, title: Option<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.dismiss_tooltip();
+        self.finish_rename(true);
+        self.preview = Some(preview::PreviewUi::new(paths, title));
+        if let Some(window) = &self.window {
+            window.focus_window();
+        }
+        self.update_cursor_icon();
+        self.request_redraw();
+    }
+
+    /// 关闭高清图片预览浮层。
+    pub fn close_preview(&mut self) {
+        if self.preview.take().is_some() {
+            self.update_cursor_icon();
+            self.request_redraw();
+        }
+    }
+
+    fn on_key_preview(&mut self, event: &KeyEvent, cmd: bool) {
+        if cmd && matches!(event.key_without_modifiers(), Key::Character(c) if c.eq_ignore_ascii_case("c")) {
+            if let Some(preview) = &mut self.preview {
+                preview.copy_to_clipboard();
+                self.request_redraw();
+            }
+            return;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape | NamedKey::Space) => {
+                self.close_preview();
+            }
+            Key::Named(NamedKey::ArrowLeft) => {
+                if let Some(preview) = &mut self.preview {
+                    preview.step(-1);
+                    self.request_redraw();
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if let Some(preview) = &mut self.preview {
+                    preview.step(1);
+                    self.request_redraw();
+                }
+            }
+            _ => {
+                if let Key::Character(c) = event.key_without_modifiers() {
+                    match c.as_str() {
+                        "=" | "+" => {
+                            if let Some(preview) = &mut self.preview {
+                                preview.zoom_by(1.25);
+                                self.request_redraw();
+                            }
+                        }
+                        "-" => {
+                            if let Some(preview) = &mut self.preview {
+                                preview.zoom_by(0.8);
+                                self.request_redraw();
+                            }
+                        }
+                        "0" => {
+                            if let Some(preview) = &mut self.preview {
+                                preview.reset_view();
+                                self.request_redraw();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
@@ -3241,7 +3395,19 @@ impl TincApp {
         let Some(window) = &self.window else {
             return;
         };
-        let icon = if self.settings.open {
+        let icon = if let Some(preview) = &self.preview {
+            if preview.dragging {
+                CursorIcon::Grabbing
+            } else {
+                match preview.hover {
+                    Some(preview::PreviewHit::Canvas) if preview.zoom > 1.0 => CursorIcon::Grab,
+                    Some(preview::PreviewHit::Canvas | preview::PreviewHit::Card) | None => {
+                        CursorIcon::Default
+                    }
+                    Some(_) => CursorIcon::Pointer,
+                }
+            }
+        } else if self.settings.open {
             match self.settings.hover {
                 Some(settings::Hit::Search) => CursorIcon::Text,
                 Some(settings::Hit::Card) | None => CursorIcon::Default,
@@ -3268,6 +3434,22 @@ impl TincApp {
     /// 处理鼠标移动。
     pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
         self.mouse = (x, y);
+        if let Some(preview) = &mut self.preview {
+            if preview.dragging {
+                let dx = x - preview.drag_origin.0;
+                let dy = y - preview.drag_origin.1;
+                preview.pan = (preview.pan_origin.0 + dx, preview.pan_origin.1 + dy);
+                self.request_redraw();
+                return;
+            }
+            let hit = preview.hit_at(x, y);
+            if hit != preview.hover {
+                preview.hover = hit;
+                self.update_cursor_icon();
+                self.request_redraw();
+            }
+            return;
+        }
         if self.settings.open {
             let hit = self.settings.hit_at(x, y);
             if hit != self.settings.hover {
@@ -3410,6 +3592,79 @@ impl TincApp {
     /// 处理鼠标按键。
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) {
         let (x, y) = self.mouse;
+        if self.preview.is_some() {
+            if state == ElementState::Released {
+                if let Some(preview) = &mut self.preview
+                    && preview.dragging
+                {
+                    preview.dragging = false;
+                    self.update_cursor_icon();
+                    self.request_redraw();
+                }
+                return;
+            }
+            if button == MouseButton::Left {
+                let hit = self.preview.as_ref().and_then(|p| p.hit_at(x, y));
+                match hit {
+                    Some(preview::PreviewHit::Close | preview::PreviewHit::Backdrop) => {
+                        self.close_preview();
+                    }
+                    Some(preview::PreviewHit::Prev) => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.step(-1);
+                            self.request_redraw();
+                        }
+                    }
+                    Some(preview::PreviewHit::Next) => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.step(1);
+                            self.request_redraw();
+                        }
+                    }
+                    Some(preview::PreviewHit::ZoomOut) => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.zoom_by(0.8);
+                            self.request_redraw();
+                        }
+                    }
+                    Some(preview::PreviewHit::ZoomReset) => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.reset_view();
+                            self.request_redraw();
+                        }
+                    }
+                    Some(preview::PreviewHit::ZoomIn) => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.zoom_by(1.25);
+                            self.request_redraw();
+                        }
+                    }
+                    Some(preview::PreviewHit::CopyImage) => {
+                        if let Some(preview) = &mut self.preview {
+                            preview.copy_to_clipboard();
+                            self.request_redraw();
+                        }
+                    }
+                    Some(preview::PreviewHit::RevealFinder) => {
+                        if let Some(preview) = &self.preview {
+                            preview.reveal_in_finder();
+                        }
+                    }
+                    Some(preview::PreviewHit::Canvas) => {
+                        if let Some(preview) = &mut self.preview
+                            && preview.zoom > 1.0
+                        {
+                            preview.dragging = true;
+                            preview.drag_origin = (x, y);
+                            preview.pan_origin = preview.pan;
+                            self.update_cursor_icon();
+                        }
+                    }
+                    Some(preview::PreviewHit::Card) | None => {}
+                }
+            }
+            return;
+        }
         if self.settings.open {
             if state == ElementState::Pressed && button == MouseButton::Left {
                 if let Some(hit) = self.settings.hit_at(x, y) {
@@ -3437,6 +3692,10 @@ impl TincApp {
                             let _ = crate::macos::set_default_terminal(next);
                             self.settings.default_terminal = crate::macos::is_default_terminal();
                             self.request_redraw();
+                        }
+                        #[cfg(target_os = "macos")]
+                        settings::HitEffect::ToggleShellCommand => {
+                            self.toggle_shell_command();
                         }
                         settings::HitEffect::CopyVersion => {
                             if let Some(cb) = &mut self.clipboard {
@@ -3615,9 +3874,18 @@ impl TincApp {
                 self.request_redraw();
                 return;
             }
-            // 按住 ⌘ 点击 OSC 8 或纯文本链接：用系统默认浏览器打开。
+            // 按住 ⌘ 点击 OSC 8、纯文本链接或本地图片路径：图片在 Tinc 内置浮层预览，其他链接由系统打开。
             if let Some(link) = self.link_at(x, y) {
-                open_url(&link.uri);
+                if let Some(path) = link.uri.strip_prefix("tinc-preview://") {
+                    self.open_preview(vec![PathBuf::from(path)], None);
+                } else if let Some(path) = link.uri.strip_prefix("file://")
+                    && preview::is_image_path(Path::new(path))
+                    && Path::new(path).is_file()
+                {
+                    self.open_preview(vec![PathBuf::from(path)], None);
+                } else {
+                    open_url(&link.uri);
+                }
                 return;
             }
             // 点击右侧滚动条轨道或滑块：开始拖动。
@@ -4052,6 +4320,19 @@ impl TincApp {
 
     /// 处理滚轮事件（设置页滚动、标签栏横向滚动、备用屏鼠标/方向键上报或终端平滑回滚）。
     pub fn on_wheel(&mut self, delta: MouseScrollDelta) {
+        if let Some(preview) = &mut self.preview {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y * 0.15,
+                MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) * 0.004,
+            };
+            if dy.abs() > 1e-4 {
+                let factor = (1.0 + dy).clamp(0.75, 1.35);
+                preview.zoom_by(factor);
+                self.update_cursor_icon();
+                self.request_redraw();
+            }
+            return;
+        }
         if self.settings.open {
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y * 36.0,
@@ -4466,7 +4747,8 @@ fn helper_path() -> Option<PathBuf> {
         return Some(path.into());
     }
     let exe = std::env::current_exe().ok()?;
-    let path = exe
+    let real = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let path = real
         .parent()?
         .join(format!("winc-pty{}", std::env::consts::EXE_SUFFIX));
     path.exists().then_some(path)
@@ -4897,6 +5179,66 @@ fn shell_quote_path(path: &Path) -> String {
     }
     out.push('\'');
     out
+}
+
+/// 在终端行内定位包含 `col` 的本地图片路径（支持绝对路径、`~/` 与相对当前 `cwd` 路径）。
+fn local_image_at_col(text: &str, col: usize, cwd: &[u8]) -> Option<(usize, usize, PathBuf)> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if start >= i {
+            break;
+        }
+        let mut s = start;
+        let mut e = i;
+        while s < e && matches!(bytes[s], b'\'' | b'"' | b'`' | b'(' | b'[' | b'<' | b'{') {
+            s += 1;
+        }
+        while e > s
+            && matches!(
+                bytes[e - 1],
+                b'\'' | b'"' | b'`' | b')' | b']' | b'>' | b'}' | b',' | b';' | b':'
+            )
+        {
+            e -= 1;
+        }
+        if s >= e {
+            continue;
+        }
+        let start_col = col_at(text, s);
+        let end_col = col_at(text, e);
+        if col < start_col || col >= end_col {
+            continue;
+        }
+        let token = &text[s..e];
+        if !preview::is_image_path(Path::new(token)) {
+            return None;
+        }
+        let candidate = if let Some(rest) = token.strip_prefix("~/") {
+            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest))?
+        } else {
+            let p = PathBuf::from(token);
+            if p.is_absolute() {
+                p
+            } else {
+                let base = std::str::from_utf8(cwd).ok().filter(|d| !d.is_empty())?;
+                Path::new(base).join(p)
+            }
+        };
+        let resolved = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+        if resolved.is_file() {
+            return Some((start_col, end_col, resolved));
+        }
+        return None;
+    }
+    None
 }
 
 /// 将 `ssh://` 链接解析为 `ssh` 命令行参数（支持用户名、IPv4/IPv6 主机与端口）。
