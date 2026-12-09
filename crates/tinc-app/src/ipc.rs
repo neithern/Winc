@@ -1,0 +1,442 @@
+//! 面向 AI Agent 与外部脚本的本地 Unix Socket 控制通道（借鉴 Rex CLI）。
+//!
+//! Tinc 启动 GUI 时在临时目录创建仅当前用户可读写的 Unix Domain Socket，
+//! 并将路径写入 `$TINC_SOCKET`（连同 `$TINC_WINDOW`、`$TINC_PANE`、`TERM_PROGRAM=tinc`）
+//! 注入到每个终端 PTY；外部脚本或 Coding Agent 通过 `tinc ls / split / send / capture / focus`
+//! 即可查询窗口状态、拆分窗格、注入命令或抓取终端输出。
+
+#[cfg(unix)]
+use std::io::{BufRead, BufReader, Write};
+#[cfg(unix)]
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::PathBuf;
+use std::sync::{OnceLock, mpsc};
+use std::time::Duration;
+
+/// 单个 IPC 请求（由监听线程解析后发往 `winit` 主线程执行）。
+#[derive(Debug, Clone)]
+pub enum IpcRequest {
+    /// 列出所有窗口、标签与窗格（含 OSC 7501 状态）。
+    List,
+    /// 新建终端标签。
+    New {
+        /// 可选工作目录。
+        cwd: Option<String>,
+        /// 可选要运行的命令（由 shell 分词）。
+        cmd: Option<String>,
+    },
+    /// 拆分指定或活动窗格。
+    Split {
+        /// 目标窗格编号（缺省时取活动窗格）。
+        pane: Option<u16>,
+        /// 可选工作目录。
+        cwd: Option<String>,
+        /// 可选要运行的命令。
+        cmd: Option<String>,
+    },
+    /// 向指定或活动窗格发送输入文本。
+    Send {
+        /// 目标窗格编号（缺省时取活动窗格）。
+        pane: Option<u16>,
+        /// 要写入 PTY 的原始文本。
+        text: String,
+        /// 是否在末尾追加回车（`\r`）。
+        enter: bool,
+    },
+    /// 抓取指定或活动窗格的可见屏幕与已缓存历史行。
+    Capture {
+        /// 目标窗格编号（缺省时取活动窗格）。
+        pane: Option<u16>,
+        /// 最多返回的行数（默认 200）。
+        lines: usize,
+    },
+    /// 切换到并聚焦指定窗格。
+    Focus {
+        /// 目标窗格编号。
+        pane: u16,
+    },
+}
+
+/// 当前 GUI 实例监听的 Socket 路径（供 `local_env` 注入 `$TINC_SOCKET`）。
+static SOCKET_PATH: OnceLock<PathBuf> = OnceLock::new();
+
+/// 返回当前 GUI 进程监听的 Socket 路径（若已启动）。
+pub fn current_socket_path() -> Option<&'static PathBuf> {
+    SOCKET_PATH.get()
+}
+
+/// 返回当前用户的稳定标识（零 `unsafe`：优先读取 `$HOME` 目录的 Unix uid）。
+fn current_user_tag() -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Some(home) = std::env::var_os("HOME")
+            && let Ok(meta) = std::fs::metadata(home)
+        {
+            return meta.uid().to_string();
+        }
+    }
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".to_owned())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .collect()
+}
+
+/// 记录当前活跃实例 Socket 路径的指针文件（供未在 Tinc 内运行的 CLI 查找活跃窗口）。
+fn pointer_path() -> PathBuf {
+    let dir = std::env::temp_dir();
+    let user = current_user_tag();
+    dir.join(format!("tinc-{user}.sock-path"))
+}
+
+/// 持有 IPC 监听资源，应用退出时自动清理 Socket 文件。
+pub struct IpcGuard {
+    path: PathBuf,
+}
+
+impl Drop for IpcGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        let ptr = pointer_path();
+        if let Ok(saved) = std::fs::read_to_string(&ptr)
+            && PathBuf::from(saved.trim()) == self.path
+        {
+            let _ = std::fs::remove_file(ptr);
+        }
+    }
+}
+
+/// 启动本地 Unix Socket 监听线程；收到合法请求时通过 `dispatch` 投递给主事件循环并回写 JSON 响应。
+#[cfg(unix)]
+pub fn start_server(
+    dispatch: impl Fn(IpcRequest, mpsc::Sender<String>) + Send + Sync + 'static,
+) -> Option<IpcGuard> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let user = current_user_tag();
+    let pid = std::process::id();
+    let path = std::env::temp_dir().join(format!("tinc-{user}-{pid}.sock"));
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).ok()?;
+    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    let _ = SOCKET_PATH.set(path.clone());
+    let _ = std::fs::write(pointer_path(), path.to_string_lossy().as_bytes());
+
+    let dispatch = std::sync::Arc::new(dispatch);
+    std::thread::Builder::new()
+        .name("tinc-ipc".to_owned())
+        .spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let dispatch = std::sync::Arc::clone(&dispatch);
+                std::thread::spawn(move || handle_connection(stream, &*dispatch));
+            }
+        })
+        .ok()?;
+
+    Some(IpcGuard { path })
+}
+
+#[cfg(not(unix))]
+pub fn start_server(
+    _dispatch: impl Fn(IpcRequest, mpsc::Sender<String>) + Send + Sync + 'static,
+) -> Option<IpcGuard> {
+    None
+}
+
+#[cfg(unix)]
+fn handle_connection(
+    mut stream: UnixStream,
+    dispatch: &(dyn Fn(IpcRequest, mpsc::Sender<String>) + Send + Sync),
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let mut line = String::new();
+    {
+        let mut reader = BufReader::new(&stream);
+        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+            return;
+        }
+    }
+    let response = match parse_request(line.trim()) {
+        Ok(req) => {
+            let (tx, rx) = mpsc::channel();
+            dispatch(req, tx);
+            rx.recv_timeout(Duration::from_secs(5))
+                .unwrap_or_else(|_| json_error("timeout waiting for Tinc window"))
+        }
+        Err(err) => json_error(&err),
+    };
+    let _ = stream.write_all(response.as_bytes());
+    let _ = stream.write_all(b"\n");
+    let _ = stream.flush();
+}
+
+/// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并读取单行 JSON 响应。
+#[cfg(unix)]
+pub fn send_request(payload: &str) -> Result<String, String> {
+    let sock = resolve_client_socket()?;
+    let mut stream = UnixStream::connect(&sock)
+        .map_err(|e| format!("无法连接到 Tinc 实例（{}）：{e}", sock.display()))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    stream
+        .write_all(payload.as_bytes())
+        .and_then(|_| stream.write_all(b"\n"))
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("发送请求失败：{e}"))?;
+    let mut line = String::new();
+    let mut reader = BufReader::new(&stream);
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("读取响应失败：{e}"))?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
+}
+
+#[cfg(not(unix))]
+pub fn send_request(_payload: &str) -> Result<String, String> {
+    Err("当前平台暂不支持本地 IPC 控制".to_owned())
+}
+
+#[cfg(unix)]
+fn resolve_client_socket() -> Result<PathBuf, String> {
+    if let Some(env) = std::env::var_os("TINC_SOCKET") {
+        let p = PathBuf::from(env);
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+    let ptr = pointer_path();
+    if let Ok(saved) = std::fs::read_to_string(&ptr) {
+        let p = PathBuf::from(saved.trim());
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+    Err("未找到正在运行的 Tinc 实例（请先启动 Tinc，或在 Tinc 终端内运行）".to_owned())
+}
+
+/// 构造错误 JSON 响应。
+pub fn json_error(message: &str) -> String {
+    format!("{{\"ok\":false,\"error\":{}}}", json_string(message))
+}
+
+/// 将字符串按 RFC 8259 转义为带引号的 JSON 字符串。
+pub fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// 解析客户端发来的单层 JSON 对象请求（零外部依赖）。
+fn parse_request(input: &str) -> Result<IpcRequest, String> {
+    let map = parse_flat_json_object(input)?;
+    let cmd = map
+        .get("op")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "missing field 'op'".to_owned())?;
+    match cmd {
+        "ls" => Ok(IpcRequest::List),
+        "new" => Ok(IpcRequest::New {
+            cwd: map.get("cwd").and_then(|v| v.as_str()).map(str::to_owned),
+            cmd: map.get("cmd").and_then(|v| v.as_str()).map(str::to_owned),
+        }),
+        "split" => Ok(IpcRequest::Split {
+            pane: map.get("pane").and_then(|v| v.as_u64()).and_then(|n| u16::try_from(n).ok()),
+            cwd: map.get("cwd").and_then(|v| v.as_str()).map(str::to_owned),
+            cmd: map.get("cmd").and_then(|v| v.as_str()).map(str::to_owned),
+        }),
+        "send" => {
+            let text = map
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing field 'text'".to_owned())?
+                .to_owned();
+            let enter = map.get("enter").and_then(|v| v.as_bool()).unwrap_or(false);
+            Ok(IpcRequest::Send {
+                pane: map.get("pane").and_then(|v| v.as_u64()).and_then(|n| u16::try_from(n).ok()),
+                text,
+                enter,
+            })
+        }
+        "capture" => {
+            let lines = map
+                .get("lines")
+                .and_then(|v| v.as_u64())
+                .map(|n| (n as usize).clamp(1, 5000))
+                .unwrap_or(200);
+            Ok(IpcRequest::Capture {
+                pane: map.get("pane").and_then(|v| v.as_u64()).and_then(|n| u16::try_from(n).ok()),
+                lines,
+            })
+        }
+        "focus" => {
+            let pane = map
+                .get("pane")
+                .and_then(|v| v.as_u64())
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or_else(|| "missing or invalid field 'pane'".to_owned())?;
+            Ok(IpcRequest::Focus { pane })
+        }
+        other => Err(format!("unknown op '{other}'")),
+    }
+}
+
+#[derive(Debug)]
+enum JsonVal {
+    Str(String),
+    Num(u64),
+    Bool(bool),
+    Null,
+}
+
+impl JsonVal {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Str(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+    fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::Num(n) => Some(*n),
+            _ => None,
+        }
+    }
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Bool(b) => Some(*b),
+            _ => None,
+        }
+    }
+}
+
+fn parse_flat_json_object(s: &str) -> Result<std::collections::BTreeMap<String, JsonVal>, String> {
+    let mut chars = s.chars().peekable();
+    let skip_ws = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
+        while it.peek().is_some_and(|c| c.is_whitespace()) {
+            it.next();
+        }
+    };
+    skip_ws(&mut chars);
+    if chars.next() != Some('{') {
+        return Err("expected '{'".to_owned());
+    }
+    let mut map = std::collections::BTreeMap::new();
+    loop {
+        skip_ws(&mut chars);
+        if chars.peek() == Some(&'}') {
+            chars.next();
+            break;
+        }
+        let key = parse_json_str(&mut chars)?;
+        skip_ws(&mut chars);
+        if chars.next() != Some(':') {
+            return Err("expected ':'".to_owned());
+        }
+        skip_ws(&mut chars);
+        let val = match chars.peek().copied() {
+            Some('"') => JsonVal::Str(parse_json_str(&mut chars)?),
+            Some('t') => {
+                consume_lit(&mut chars, "true")?;
+                JsonVal::Bool(true)
+            }
+            Some('f') => {
+                consume_lit(&mut chars, "false")?;
+                JsonVal::Bool(false)
+            }
+            Some('n') => {
+                consume_lit(&mut chars, "null")?;
+                JsonVal::Null
+            }
+            Some(c) if c.is_ascii_digit() => {
+                let mut num = String::new();
+                while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    num.push(chars.next().unwrap_or('0'));
+                }
+                let n = num.parse::<u64>().map_err(|_| "invalid number".to_owned())?;
+                JsonVal::Num(n)
+            }
+            _ => return Err("unexpected value token".to_owned()),
+        };
+        map.insert(key, val);
+        skip_ws(&mut chars);
+        match chars.peek().copied() {
+            Some(',') => {
+                chars.next();
+            }
+            Some('}') => {
+                chars.next();
+                break;
+            }
+            _ => return Err("expected ',' or '}'".to_owned()),
+        }
+    }
+    Ok(map)
+}
+
+fn consume_lit(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    lit: &str,
+) -> Result<(), String> {
+    for expected in lit.chars() {
+        if chars.next() != Some(expected) {
+            return Err(format!("expected '{lit}'"));
+        }
+    }
+    Ok(())
+}
+
+fn parse_json_str(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<String, String> {
+    if chars.next() != Some('"') {
+        return Err("expected '\"'".to_owned());
+    }
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return Ok(out),
+            '\\' => match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('/') => out.push('/'),
+                Some('b') => out.push('\x08'),
+                Some('f') => out.push('\x0c'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('u') => {
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        hex.push(chars.next().ok_or_else(|| "incomplete \\u escape".to_owned())?);
+                    }
+                    let code = u32::from_str_radix(&hex, 16)
+                        .map_err(|_| "invalid \\u hex escape".to_owned())?;
+                    if let Some(ch) = char::from_u32(code) {
+                        out.push(ch);
+                    }
+                }
+                _ => return Err("invalid escape sequence".to_owned()),
+            },
+            other => out.push(other),
+        }
+    }
+    Err("unterminated string".to_owned())
+}

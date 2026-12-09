@@ -22,7 +22,8 @@ use winc_editor::TextSearch;
 use winc_pty::client::{Client, Poll};
 use winc_pty::input::{self, Button as TermButton, Key as TermKey, Mods, MouseAction};
 use winc_pty::protocol::{
-    Event, FromHelper, MAGIC, Modes, Size, StatusState, Theme as PtyTheme, ToHelper, VERSION,
+    Event, FromHelper, MAGIC, Modes, Size, StatusKind, StatusState, Theme as PtyTheme, ToHelper,
+    VERSION,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
@@ -271,6 +272,8 @@ impl TextMetrics {
 
 /// Tinc 单窗口状态：只保留终端主窗口必需字段。
 pub struct TincApp {
+    /// 窗口编号（由外壳分配，用于 `TINC_WINDOW` 环境变量与 IPC 标识）。
+    pub(crate) window_key: u32,
     /// 系统窗口句柄。
     pub window: Option<Arc<Window>>,
     /// CPUI 渲染器。
@@ -400,6 +403,7 @@ pub struct TincApp {
 impl TincApp {
     /// 创建一个新的 Tinc 窗口状态。
     pub(crate) fn new(
+        window_key: u32,
         config: Config,
         themes: Arc<Themes>,
         font_system: FontSystem,
@@ -426,6 +430,7 @@ impl TincApp {
         let saved_config = config.clone();
         let shells = terminal::detect_local_shells();
         Self {
+            window_key,
             window: None,
             renderer: None,
             font_system,
@@ -895,8 +900,12 @@ impl TincApp {
                             StatusState::Blocked | StatusState::Error | StatusState::Done
                         )
                     });
+                    let mut changed = false;
+                    let mut tab_label = String::new();
                     if let Some(tab) = self.pane_by_id_mut(id) {
-                        tab.status = status;
+                        changed = tab.status != status;
+                        tab.status = status.clone();
+                        tab_label = tab.label().to_owned();
                         if notify && !is_viewed {
                             tab.status_seen = false;
                         }
@@ -904,10 +913,56 @@ impl TincApp {
                     if notify && !self.focused {
                         self.request_attention();
                     }
+                    #[cfg(target_os = "macos")]
+                    if notify
+                        && changed
+                        && (!self.focused || !is_viewed)
+                        && let Some(s) = status.as_ref()
+                    {
+                        let title = s
+                            .app
+                            .as_deref()
+                            .filter(|v| !v.is_empty())
+                            .unwrap_or(if tab_label.is_empty() { "Tinc" } else { &tab_label });
+                        let subtitle = s.title.as_deref().unwrap_or("");
+                        let default_body = match (s.state, s.kind) {
+                            (StatusState::Blocked, Some(StatusKind::Permission)) => "等待你批准操作",
+                            (StatusState::Blocked, Some(StatusKind::Question)) => "等待你回答问题",
+                            (StatusState::Blocked, Some(StatusKind::Auth)) => "需要登录或验证凭据",
+                            (StatusState::Blocked, None) => "等待你的处理",
+                            (StatusState::Error, _) => "任务执行出错",
+                            (StatusState::Done, _) => "任务已完成",
+                            _ => "",
+                        };
+                        let body = s
+                            .msg
+                            .as_deref()
+                            .filter(|v| !v.is_empty())
+                            .unwrap_or(default_body);
+                        crate::macos::post_notification(title, subtitle, body);
+                    }
                 }
-                Event::Bell | Event::Notify { .. } => {
+                Event::Bell => {
                     if !self.focused {
                         self.request_attention();
+                    }
+                }
+                Event::Notify { title, body } => {
+                    if !self.focused {
+                        self.request_attention();
+                    }
+                    #[cfg(target_os = "macos")]
+                    if !self.focused || !self.is_pane_viewed(id) {
+                        let fallback = self
+                            .pane_by_id_mut(id)
+                            .map(|t| t.label().to_owned())
+                            .unwrap_or_else(|| "Tinc".to_owned());
+                        let display_title = if title.is_empty() {
+                            fallback.as_str()
+                        } else {
+                            title.as_str()
+                        };
+                        crate::macos::post_notification(display_title, "", &body);
                     }
                 }
                 Event::Open { .. } | Event::Command(_) => {}
@@ -1046,12 +1101,12 @@ impl TincApp {
         let saved_shell = tab.shell.clone();
         let size = tab.size;
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
-        let env = local_env(&self.config);
         let integration = integration_dir(&self.config);
         let explicit = saved_shell.as_deref().and_then(terminal::command_words);
         let (program, args) = self.spawn_shell(explicit);
         self.next_id = self.next_id.wrapping_add(1);
         let new_id = self.next_id;
+        let env = local_env(&self.config, self.window_key, new_id);
         if let Some(client) = &self.client {
             client.send(&ToHelper::Close { tab: old_id });
             client.send(&ToHelper::Spawn {
@@ -1524,7 +1579,6 @@ impl TincApp {
             return;
         }
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
-        let env = local_env(&self.config);
         let integration = integration_dir(&self.config);
         let (program, args) = self.spawn_shell(None);
         let size = self.default_grid_size();
@@ -1534,6 +1588,7 @@ impl TincApp {
                 self.next_id = self.next_id.wrapping_add(1);
                 let id = self.next_id;
                 let cwd = saved_pane.cwd.into_bytes();
+                let env = local_env(&self.config, self.window_key, id);
                 if let Some(client) = &self.client {
                     client.send(&ToHelper::Spawn {
                         tab: id,
@@ -1541,7 +1596,7 @@ impl TincApp {
                         args: args.clone(),
                         login: !cfg!(windows),
                         cwd: cwd.clone(),
-                        env: env.clone(),
+                        env,
                         scrollback,
                         size,
                         integration: integration.clone(),
@@ -1572,12 +1627,12 @@ impl TincApp {
             return;
         }
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
-        let env = local_env(&self.config);
         let integration = integration_dir(&self.config);
         let pending = std::mem::take(&mut self.pending_spawns);
         for req in pending {
             self.next_id = self.next_id.wrapping_add(1);
             let id = self.next_id;
+            let env = local_env(&self.config, self.window_key, id);
             let size = self.default_grid_size();
             let explicit_label = req.shell.as_ref().map(|(p, _)| p.clone());
             let (program, args) = self.spawn_shell(req.shell);
@@ -1588,7 +1643,7 @@ impl TincApp {
                     args,
                     login: !cfg!(windows),
                     cwd: req.cwd.clone(),
-                    env: env.clone(),
+                    env,
                     scrollback,
                     size,
                     integration: integration.clone(),
@@ -1614,6 +1669,219 @@ impl TincApp {
             }
         }
         self.sync_terminal_sizes();
+    }
+
+    /// 检查本窗口是否包含指定窗格编号（供本地 IPC 路由使用）。
+    pub(crate) fn ipc_has_pane(&self, pane: u16) -> bool {
+        self.tabs
+            .iter()
+            .any(|tab| tab.panes().any(|p| p.id == pane))
+    }
+
+    /// 序列化本窗口内所有标签与窗格的 JSON 对象列表（含 OSC 7501 状态）。
+    pub(crate) fn ipc_panes_json(&self, window_key: u32, window_focused: bool) -> Vec<String> {
+        use crate::ipc::json_string;
+        let mut out = Vec::new();
+        for (tab_idx, tab) in self.tabs.iter().enumerate() {
+            let tab_active = tab_idx == self.active;
+            let active_pane_id = tab.id;
+            for pane in tab.split_order() {
+                let is_active = tab_active && pane.id == active_pane_id;
+                let cwd = String::from_utf8_lossy(&pane.cwd);
+                let mut obj = format!(
+                    r#"{{"window":{window_key},"tab":{tab_idx},"pane":{},"active":{},"focused":{},"title":{},"label":{},"cwd":{},"process":{},"cols":{},"rows":{},"ended":{}"#,
+                    pane.id,
+                    if is_active { "true" } else { "false" },
+                    if window_focused && is_active { "true" } else { "false" },
+                    json_string(&pane.title),
+                    json_string(pane.label()),
+                    json_string(&cwd),
+                    json_string(&pane.process),
+                    pane.size.cols,
+                    pane.size.rows,
+                    if pane.ended.is_some() { "true" } else { "false" },
+                );
+                if let Some(status) = &pane.status {
+                    let state = match status.state {
+                        StatusState::Idle => "idle",
+                        StatusState::Done => "done",
+                        StatusState::Working => "working",
+                        StatusState::Error => "error",
+                        StatusState::Blocked => "blocked",
+                    };
+                    obj.push_str(&format!(r#","status":{{"state":"{state}""#));
+                    if let Some(kind) = status.kind {
+                        let k = match kind {
+                            StatusKind::Permission => "permission",
+                            StatusKind::Question => "question",
+                            StatusKind::Auth => "auth",
+                        };
+                        obj.push_str(&format!(r#","kind":"{k}""#));
+                    }
+                    if let Some(pct) = status.progress {
+                        obj.push_str(&format!(r#","progress":{pct}"#));
+                    }
+                    if let Some(app) = &status.app {
+                        obj.push_str(&format!(r#","app":{}"#, json_string(app)));
+                    }
+                    if let Some(title) = &status.title {
+                        obj.push_str(&format!(r#","title":{}"#, json_string(title)));
+                    }
+                    if let Some(msg) = &status.msg {
+                        obj.push_str(&format!(r#","msg":{}"#, json_string(msg)));
+                    }
+                    obj.push('}');
+                }
+                obj.push('}');
+                out.push(obj);
+            }
+        }
+        out
+    }
+
+    /// 通过 IPC 新建一个终端标签，返回新分配的窗格编号。
+    pub(crate) fn ipc_new_tab(&mut self, cwd: Option<&str>, cmd: Option<&str>) -> u16 {
+        let cwd_bytes = cwd
+            .filter(|s| !s.is_empty())
+            .map(|s| s.as_bytes().to_vec())
+            .unwrap_or_default();
+        let shell = cmd.filter(|s| !s.is_empty()).map(ipc_cmd_shell);
+        self.new_tab_with_shell(cwd_bytes, shell);
+        self.tabs.get(self.active).map_or(self.next_id, |t| t.id)
+    }
+
+    /// 通过 IPC 拆分指定窗格（或当前活动窗格），返回新分配的窗格编号。
+    pub(crate) fn ipc_split_pane(
+        &mut self,
+        pane: Option<u16>,
+        cwd: Option<&str>,
+        cmd: Option<&str>,
+    ) -> Result<u16, String> {
+        let (target_id, fallback_cwd) = if let Some(id) = pane {
+            let Some(p) = self.pane_by_id_mut(id) else {
+                return Err(format!("未找到窗格 {id}"));
+            };
+            (id, p.cwd.clone())
+        } else if let Some(tab) = self.tabs.get(self.active) {
+            (tab.id, tab.cwd.clone())
+        } else {
+            return Ok(self.ipc_new_tab(cwd, cmd));
+        };
+        let cwd_bytes = cwd
+            .filter(|s| !s.is_empty())
+            .map(|s| s.as_bytes().to_vec())
+            .unwrap_or(fallback_cwd);
+        let shell = cmd.filter(|s| !s.is_empty()).map(ipc_cmd_shell);
+        self.finish_rename(true);
+        self.pending_spawns.push(PendingSpawn {
+            cwd: cwd_bytes,
+            split_into: Some(target_id),
+            shell,
+        });
+        self.start_helper();
+        self.flush_spawns();
+        self.request_redraw();
+        Ok(self.tabs.get(self.active).map_or(self.next_id, |t| t.id))
+    }
+
+    /// 通过 IPC 向指定窗格（或当前活动窗格）发送文本输入。
+    pub(crate) fn ipc_send_input(
+        &mut self,
+        pane: Option<u16>,
+        text: &str,
+        enter: bool,
+    ) -> Result<u16, String> {
+        let target_id = if let Some(id) = pane {
+            id
+        } else if let Some(tab) = self.tabs.get(self.active) {
+            tab.id
+        } else {
+            return Err("当前窗口没有可用窗格".to_owned());
+        };
+        let mut bytes = text.as_bytes().to_vec();
+        if enter {
+            bytes.push(b'\r');
+        }
+        let ended = self
+            .pane_by_id_mut(target_id)
+            .ok_or_else(|| format!("未找到窗格 {target_id}"))?
+            .ended
+            .is_some();
+        if ended {
+            return Err(format!("窗格 {target_id} 进程已退出"));
+        }
+        let Some(client) = &self.client else {
+            return Err("终端辅助进程未连接".to_owned());
+        };
+        if !bytes.is_empty() {
+            let mut rest = bytes.len() as u64;
+            for chunk in bytes.chunks(INPUT_CHUNK) {
+                rest -= chunk.len() as u64;
+                client.send(&ToHelper::Input {
+                    tab: target_id,
+                    bytes: chunk.to_vec(),
+                    rest,
+                });
+            }
+        }
+        self.request_redraw();
+        Ok(target_id)
+    }
+
+    /// 通过 IPC 抓取指定窗格（或当前活动窗格）最近的已缓存回滚与屏幕文本。
+    pub(crate) fn ipc_capture(
+        &self,
+        pane: Option<u16>,
+        max_lines: usize,
+    ) -> Result<(u16, String), String> {
+        let target = if let Some(id) = pane {
+            self.tabs
+                .iter()
+                .flat_map(|t| t.panes())
+                .find(|p| p.id == id)
+                .ok_or_else(|| format!("未找到窗格 {id}"))?
+        } else {
+            self.tabs
+                .get(self.active)
+                .ok_or_else(|| "当前窗口没有可用窗格".to_owned())?
+        };
+        let limit = max_lines.clamp(1, 5000) as u64;
+        let end = target.history.1 + target.rows.len() as u64;
+        let start = end.saturating_sub(limit).max(target.history.0);
+        let mut lines: Vec<&str> = Vec::new();
+        for l in start..end {
+            if let Some(line) = target.line(l) {
+                lines.push(line.trimmed());
+            }
+        }
+        while lines.last().is_some_and(|s| s.is_empty()) {
+            lines.pop();
+        }
+        Ok((target.id, lines.join("\n")))
+    }
+
+    /// 通过 IPC 切换到并聚焦指定窗格。
+    pub(crate) fn ipc_focus_pane(&mut self, pane: u16) -> Result<(), String> {
+        let Some(tab_idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.panes().any(|p| p.id == pane))
+        else {
+            return Err(format!("未找到窗格 {pane}"));
+        };
+        self.activate_tab(tab_idx);
+        if let Some(at) = self.tabs[tab_idx]
+            .split_order()
+            .iter()
+            .position(|p| p.id == pane)
+        {
+            self.focus_pane(at);
+        }
+        if let Some(window) = &self.window {
+            window.focus_window();
+        }
+        self.request_redraw();
+        Ok(())
     }
 
     /// 顶栏左侧留白（macOS 非全屏时避开交通灯按钮）。
@@ -3993,14 +4261,31 @@ fn integration_dir(config: &Config) -> Option<Vec<u8>> {
     Some(os_bytes(path.as_os_str()))
 }
 
-fn local_env(config: &Config) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn local_env(config: &Config, window_key: u32, pane_id: u16) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut env: Vec<(Vec<u8>, Vec<u8>)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            !matches!(
+                k.to_str(),
+                Some("TERM_PROGRAM" | "TINC_WINDOW" | "TINC_PANE" | "TINC_SOCKET")
+            )
+        })
         .map(|(k, v)| (os_bytes(&k), os_bytes(&v)))
         .collect();
     if config.terminal_prompt == Some(false) {
         env.push((b"WINC_PROMPT".to_vec(), b"0".to_vec()));
     }
+    env.push((b"TERM_PROGRAM".to_vec(), b"tinc".to_vec()));
+    env.push((b"TINC_WINDOW".to_vec(), window_key.to_string().into_bytes()));
+    env.push((b"TINC_PANE".to_vec(), pane_id.to_string().into_bytes()));
+    if let Some(sock) = crate::ipc::current_socket_path() {
+        env.push((b"TINC_SOCKET".to_vec(), os_bytes(sock.as_os_str())));
+    }
     env
+}
+
+fn ipc_cmd_shell(cmd: &str) -> (String, Vec<String>) {
+    let prog = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+    (prog, vec!["-lc".to_owned(), cmd.to_owned()])
 }
 
 #[cfg(unix)]
