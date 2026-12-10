@@ -2364,6 +2364,15 @@ impl TincApp {
                         self.error = Some(format!("获取 herdr-core 远程机器列表失败：{msg}"));
                     }
                 },
+                hc::HcEvent::Installed { result } => {
+                    self.settings.hc_installing = false;
+                    self.settings.refresh_hc_status(&self.hc_config, false);
+                    self.hc_available = self.settings.hc_bin_path.is_some();
+                    self.settings.hc_install_notice = Some(match result {
+                        Ok(dir) => (format!("已安装至 {dir}，新建终端将自动生效"), false),
+                        Err(err) => (format!("安装失败：{err}"), true),
+                    });
+                }
             }
         }
         changed
@@ -3860,7 +3869,8 @@ impl TincApp {
                 self.close_settings();
             } else {
                 self.dismiss_tooltip();
-                self.settings.open();
+                self.settings.open(&self.hc_config);
+                self.hc_available = self.settings.hc_bin_path.is_some();
             }
             self.request_redraw();
             return;
@@ -4123,6 +4133,17 @@ impl TincApp {
             Outcome::Denied => ("权限不足，未能写入 /usr/local/bin".to_owned(), true),
             Outcome::Failed(err) => (format!("操作失败：{err}"), true),
         });
+        self.request_redraw();
+    }
+
+    /// 在后台下载并安装（或更新）`herdr-core` 到 `~/.local/bin`。
+    fn install_herdr_core(&mut self) {
+        if self.settings.hc_installing || !hc::can_install() {
+            return;
+        }
+        self.settings.hc_installing = true;
+        self.settings.hc_install_notice = None;
+        hc::spawn_install(self.hc_tx.clone(), Arc::clone(&self.wake));
         self.request_redraw();
     }
 
@@ -4791,6 +4812,9 @@ impl TincApp {
                         settings::HitEffect::ToggleShellCommand => {
                             self.toggle_shell_command();
                         }
+                        settings::HitEffect::InstallHerdrCore => {
+                            self.install_herdr_core();
+                        }
                         settings::HitEffect::CopyVersion => {
                             if let Some(cb) = &mut self.clipboard {
                                 let _ = cb.set_text(format!("Tinc {}", winc_version::VERSION));
@@ -5125,20 +5149,23 @@ impl TincApp {
                     self.close_settings();
                 } else {
                     self.dismiss_tooltip();
-                    self.settings.open();
+                    self.settings.open(&self.hc_config);
+                    self.hc_available = self.settings.hc_bin_path.is_some();
                 }
                 self.request_redraw();
             }
             MenuCommand::Shortcuts => {
                 self.dismiss_tooltip();
                 self.settings.page = settings::Page::Shortcuts;
-                self.settings.open();
+                self.settings.open(&self.hc_config);
+                self.hc_available = self.settings.hc_bin_path.is_some();
                 self.request_redraw();
             }
             MenuCommand::About => {
                 self.dismiss_tooltip();
                 self.settings.page = settings::Page::About;
-                self.settings.open();
+                self.settings.open(&self.hc_config);
+                self.hc_available = self.settings.hc_bin_path.is_some();
                 self.request_redraw();
             }
             MenuCommand::NewTab => self.new_tab(Vec::new()),
