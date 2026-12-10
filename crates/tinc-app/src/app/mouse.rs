@@ -406,13 +406,13 @@ impl TincApp {
                     match effect {
                         settings::HitEffect::ConfigChanged => {
                             if self.focus == Focus::SettingsSearch {
-                                self.focus = Focus::Terminal;
+                                self.set_focus(Focus::Terminal);
                             }
                             self.save_config();
                         }
                         settings::HitEffect::HcConfigChanged => {
                             if self.focus == Focus::SettingsSearch {
-                                self.focus = Focus::Terminal;
+                                self.set_focus(Focus::Terminal);
                             }
                             self.hc_config.save();
                             self.hc_available = hc::is_available(&self.hc_config);
@@ -420,37 +420,37 @@ impl TincApp {
                         }
                         settings::HitEffect::PrefsChanged => {
                             if self.focus == Focus::SettingsSearch {
-                                self.focus = Focus::Terminal;
+                                self.set_focus(Focus::Terminal);
                             }
                             self.prefs.save();
                             self.request_redraw();
                         }
                         settings::HitEffect::FocusSearch => {
-                            self.focus = Focus::SettingsSearch;
+                            self.set_focus(Focus::SettingsSearch);
                             self.reset_blink();
                             self.request_redraw();
                         }
                         settings::HitEffect::OpenUiFontMenu => {
                             if self.focus == Focus::SettingsSearch {
-                                self.focus = Focus::Terminal;
+                                self.set_focus(Focus::Terminal);
                             }
                             self.show_ui_font_menu();
                         }
                         settings::HitEffect::OpenTermFontMenu => {
                             if self.focus == Focus::SettingsSearch {
-                                self.focus = Focus::Terminal;
+                                self.set_focus(Focus::Terminal);
                             }
                             self.show_term_font_menu();
                         }
                         settings::HitEffect::OpenDefaultShellMenu => {
                             if self.focus == Focus::SettingsSearch {
-                                self.focus = Focus::Terminal;
+                                self.set_focus(Focus::Terminal);
                             }
                             self.show_default_shell_menu();
                         }
                         settings::HitEffect::OpenStartFolderMenu => {
                             if self.focus == Focus::SettingsSearch {
-                                self.focus = Focus::Terminal;
+                                self.set_focus(Focus::Terminal);
                             }
                             self.show_start_folder_menu();
                         }
@@ -475,12 +475,10 @@ impl TincApp {
                             self.request_redraw();
                         }
                         settings::HitEffect::None => {
-                            if !self.settings.open && self.focus == Focus::SettingsSearch {
-                                self.focus = Focus::Terminal;
-                            } else if hit != settings::Hit::Search
-                                && self.focus == Focus::SettingsSearch
-                            {
-                                self.focus = Focus::Terminal;
+                            if !self.settings.open || hit != settings::Hit::Search {
+                                if self.focus == Focus::SettingsSearch {
+                                    self.set_focus(Focus::Terminal);
+                                }
                             }
                             self.request_redraw();
                         }
@@ -603,7 +601,7 @@ impl TincApp {
                         self.request_redraw();
                     }
                     HeaderHit::FindBar => {
-                        self.focus = Focus::Find;
+                        self.set_focus(Focus::Find);
                         self.reset_blink();
                         self.request_redraw();
                     }
@@ -635,7 +633,7 @@ impl TincApp {
             }
             self.finish_rename(true);
             if self.focus == Focus::Find {
-                self.focus = Focus::Terminal;
+                self.set_focus(Focus::Terminal);
             }
             if let Some(idx) = self.split_at(x, y) {
                 if count == 2 {
