@@ -187,7 +187,7 @@ impl TincState {
             out.push_str(&format!("    }}{comma}\n"));
         }
         out.push_str("  ]\n}\n");
-        let _ = std::fs::write(&path, out);
+        let _ = crate::paths::write_atomic(&path, &out, false);
     }
 }
 
