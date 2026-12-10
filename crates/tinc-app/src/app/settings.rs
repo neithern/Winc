@@ -123,7 +123,12 @@ impl Page {
                 ),
             ],
             Page::Terminal => {
-                let mut behavior = vec![K::RightClick, K::CopyOnSelect, K::ConfirmClose];
+                let mut behavior = vec![
+                    K::RightClick,
+                    K::CopyOnSelect,
+                    K::ClickToMoveCursor,
+                    K::ConfirmClose,
+                ];
                 if cfg!(target_os = "macos") {
                     behavior.insert(0, K::OptionAsMeta);
                 }
@@ -204,6 +209,8 @@ pub(crate) enum SettingKey {
     RightClick,
     /// 选中即复制。
     CopyOnSelect,
+    /// 在命令行内直接单击移动光标。
+    ClickToMoveCursor,
     /// 粗体显示为亮色。
     BoldBright,
     /// Shell 集成。
@@ -219,7 +226,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 23] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 24] = [
     SettingKey::ThemeMode,
     SettingKey::Zoom,
     SettingKey::UiFont,
@@ -242,6 +249,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 23] = [
     SettingKey::OptionAsMeta,
     SettingKey::RightClick,
     SettingKey::CopyOnSelect,
+    SettingKey::ClickToMoveCursor,
     SettingKey::ConfirmClose,
 ];
 
@@ -369,6 +377,12 @@ impl SettingKey {
                 Some(t!("settings-terminal-prompt-desc")),
                 "prompt 内置 提示符 tinc",
             ),
+            SettingKey::ClickToMoveCursor => (
+                Page::Terminal,
+                "单击移动光标",
+                Some("在命令行内直接单击移动光标，不影响拖动选字（关闭后仍可 ⌥+单击）"),
+                "click cursor move prompt mouse 单击 光标 鼠标 命令行",
+            ),
             SettingKey::ConfirmClose => (
                 Page::Terminal,
                 t!("settings-terminal-confirm-close"),
@@ -442,6 +456,8 @@ pub(crate) enum Hit {
     RightClick(TerminalRightClick),
     /// 选中即复制开关。
     CopyOnSelect,
+    /// 命令行单击移动光标开关。
+    ClickToMoveCursor,
     /// 粗体显示为亮色开关。
     BoldBright,
     /// Shell 集成开关。
@@ -479,6 +495,8 @@ pub(crate) enum HitEffect {
     ConfigChanged,
     /// `herdr-core` 独立配置已修改，需要写回 `hc.json`。
     HcConfigChanged,
+    /// Tinc 独立偏好已修改，需要写回 `prefs.json`。
+    PrefsChanged,
     /// 点击了左侧搜索框，需要将焦点切到 `Focus::SettingsSearch`。
     FocusSearch,
     /// 点击了「界面字体」选择框，需要弹出原生字体菜单。
@@ -646,8 +664,68 @@ impl SettingsUi {
     }
 }
 
+/// Tinc 独立交互偏好（持久化在 `prefs.json`，不侵入 `winc-config`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TincPrefs {
+    /// 是否允许在普通 Shell 命令行内直接左键单击移动光标（默认开启）。
+    pub click_to_move_cursor: bool,
+}
+
+impl Default for TincPrefs {
+    fn default() -> Self {
+        Self {
+            click_to_move_cursor: true,
+        }
+    }
+}
+
+impl TincPrefs {
+    /// 从 `prefs.json` 加载偏好；文件不存在或格式损坏时返回默认值。
+    pub(crate) fn load() -> Self {
+        let Some(path) = crate::paths::prefs_path() else {
+            return Self::default();
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        let Some(json) = winc_config::Json::parse(&text) else {
+            return Self::default();
+        };
+        let Some(obj) = json.as_object() else {
+            return Self::default();
+        };
+        let click_to_move_cursor = obj
+            .get("clickToMoveCursor")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(true);
+        Self {
+            click_to_move_cursor,
+        }
+    }
+
+    /// 将当前偏好写回 `prefs.json`。
+    pub(crate) fn save(&self) {
+        let Some(path) = crate::paths::prefs_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let out = format!(
+            "{{\n  \"clickToMoveCursor\": {}\n}}\n",
+            self.click_to_move_cursor
+        );
+        let _ = std::fs::write(&path, out);
+    }
+}
+
 /// 判断某项设置是否偏离默认值（用于显示「恢复默认」链接）。
-pub(crate) fn is_changed(config: &Config, hc: &HcConfig, key: SettingKey) -> bool {
+pub(crate) fn is_changed(
+    config: &Config,
+    hc: &HcConfig,
+    prefs: &TincPrefs,
+    key: SettingKey,
+) -> bool {
     match key {
         SettingKey::ThemeMode => config.theme.is_some_and(|v| v != ThemeChoice::Auto),
         SettingKey::Zoom => config.ui_zoom.is_some_and(|v| v != 100),
@@ -688,6 +766,7 @@ pub(crate) fn is_changed(config: &Config, hc: &HcConfig, key: SettingKey) -> boo
             .terminal_right_click
             .is_some_and(|v| v != TerminalRightClick::Menu),
         SettingKey::CopyOnSelect => config.terminal_copy_on_select == Some(true),
+        SettingKey::ClickToMoveCursor => !prefs.click_to_move_cursor,
         SettingKey::BoldBright => config.terminal_bold_is_bright == Some(true),
         SettingKey::ShellIntegration => config.terminal_shell_integration == Some(false),
         SettingKey::Prompt => config.terminal_prompt == Some(false),
@@ -718,6 +797,7 @@ pub(crate) fn apply_hit(
     hit: Hit,
     config: &mut Config,
     hc: &mut HcConfig,
+    prefs: &mut TincPrefs,
     themes: &Themes,
 ) -> HitEffect {
     match hit {
@@ -853,6 +933,10 @@ pub(crate) fn apply_hit(
             config.terminal_copy_on_select = Some(config.terminal_copy_on_select != Some(true));
             HitEffect::ConfigChanged
         }
+        Hit::ClickToMoveCursor => {
+            prefs.click_to_move_cursor = !prefs.click_to_move_cursor;
+            HitEffect::PrefsChanged
+        }
         Hit::BoldBright => {
             config.terminal_bold_is_bright = Some(config.terminal_bold_is_bright != Some(true));
             HitEffect::ConfigChanged
@@ -900,6 +984,10 @@ pub(crate) fn apply_hit(
                 SettingKey::OptionAsMeta => config.option_as_meta = None,
                 SettingKey::RightClick => config.terminal_right_click = None,
                 SettingKey::CopyOnSelect => config.terminal_copy_on_select = None,
+                SettingKey::ClickToMoveCursor => {
+                    prefs.click_to_move_cursor = true;
+                    return HitEffect::PrefsChanged;
+                }
                 SettingKey::BoldBright => config.terminal_bold_is_bright = None,
                 SettingKey::ShellIntegration => config.terminal_shell_integration = None,
                 SettingKey::Prompt => config.terminal_prompt = None,
