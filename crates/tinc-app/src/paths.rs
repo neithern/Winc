@@ -5,7 +5,59 @@
 //! - Windows: `%APPDATA%\tinc\`
 //! - Linux: `$XDG_CONFIG_HOME/tinc/`（默认 `~/.config/tinc/`）
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// 原子写入文本文件：先在同目录创建唯一临时文件落盘，再 `rename` 覆盖目标。
+///
+/// `private` 为 `true` 时，在 Unix 上以 `0600` 权限创建临时文件，确保含环境变量或 IPC 路径的文件
+/// 不会被同机其他用户读取（对齐 Winc `0211cfe7`）。
+pub(crate) fn write_atomic(path: &Path, content: &str, private: bool) -> std::io::Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let pid = std::process::id();
+    let mut attempt = 0u32;
+    let (temp, mut file) = loop {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = dir.join(format!(".{name}.{pid}.{seq}.tmp"));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&candidate) {
+            Ok(file) => break (candidate, file),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
+                attempt += 1;
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    let result = (|| {
+        file.write_all(content.as_bytes())?;
+        // 部分网络/虚拟卷不支持完整 fsync，出错时忽略以避免阻断保存。
+        let _ = file.sync_data();
+        drop(file);
+        std::fs::rename(&temp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
 
 /// 返回 Tinc 独立配置根目录（例如 macOS 下的 `~/Library/Application Support/tinc`）。
 pub fn config_dir() -> Option<PathBuf> {
