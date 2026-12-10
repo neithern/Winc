@@ -598,7 +598,7 @@ impl TincApp {
             palette,
             fonts,
             metrics,
-            dirty: true,
+            dirty: false,
             focused: true,
             window_size: (1024.0, 768.0),
             window_frame,
@@ -697,6 +697,13 @@ impl TincApp {
                 self.error = Some(format!("渲染器初始化失败：{err}"));
             }
         }
+        self.window = Some(window.clone());
+        self.place_traffic_lights();
+        self.note_window_frame();
+        self.start_helper();
+        // 先在窗口显示前绘制首帧再显示，避免最大化启动或首帧丢失导致白屏/全空（对齐 Winc）。
+        self.redraw();
+        window.set_visible(true);
         #[cfg(target_os = "macos")]
         {
             let redraw_win = Arc::clone(&window);
@@ -705,10 +712,6 @@ impl TincApp {
             });
             self.display_link_running = false;
         }
-        self.window = Some(window);
-        self.place_traffic_lights();
-        self.note_window_frame();
-        self.start_helper();
         self.request_redraw();
     }
 
@@ -950,6 +953,9 @@ impl TincApp {
     }
 
     fn request_redraw_with(&mut self, cause: perf::RedrawCause) {
+        let Some(window) = &self.window else {
+            return;
+        };
         let was_dirty = self.dirty;
         if let Some(perf) = &mut self.perf {
             perf.record_request(was_dirty, cause);
@@ -961,9 +967,7 @@ impl TincApp {
             return;
         }
         self.dirty = true;
-        if let Some(window) = &self.window {
-            window.request_redraw();
-        }
+        window.request_redraw();
     }
 
     /// 按当前显示器刷新率计算目标帧间隔（30–120Hz，未检测到时默认 60Hz）。
