@@ -987,6 +987,137 @@ fn ns_view(window: &Window) -> Option<&AnyObject> {
     Some(unsafe { handle.ns_view.cast().as_ref() })
 }
 
+fn ns_window(window: &Window) -> Option<&AnyObject> {
+    let view = ns_view(window)?;
+    // SAFETY: `view` 来自存活的 winit 窗口，`window` 为 `NSView` 公开属性，仅主线程访问。
+    unsafe {
+        let win: *mut AnyObject = msg_send![view, window];
+        win.as_ref()
+    }
+}
+
+/// 处理双击顶栏：按系统「连按窗口标题栏」偏好（`AppleActionOnDoubleClick`）缩放或最小化窗口。
+///
+/// 通过 `performSelector:withObject:afterDelay:0.0` 在当前事件回调返回后开始动画，避免阻塞
+/// `winit` 的逐帧重绘派发。
+pub fn title_bar_double_click(window: &Window) {
+    let action = match action_on_double_click().as_deref() {
+        Some("Minimize") => sel!(miniaturize:),
+        Some("None") => return,
+        _ => sel!(zoom:),
+    };
+    let Some(ns_window) = ns_window(window) else {
+        return;
+    };
+    // SAFETY: `ns_window` 为主线程上有效的 `NSWindow`；`zoom:` / `miniaturize:` 为公开动作方法。
+    unsafe {
+        let sender: *mut AnyObject = std::ptr::null_mut();
+        let () = msg_send![
+            ns_window,
+            performSelector: action,
+            withObject: sender,
+            afterDelay: 0.0f64
+        ];
+    }
+}
+
+fn action_on_double_click() -> Option<String> {
+    // SAFETY: `NSUserDefaults.standardUserDefaults` 与 `NSString` 类方法为公开 API。
+    unsafe {
+        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
+        let defaults = defaults.as_ref()?;
+        let key = ns_string("AppleActionOnDoubleClick")?;
+        let value: *mut AnyObject = msg_send![defaults, stringForKey: &*key];
+        files::rust_string(value.as_ref()?)
+    }
+}
+
+/// 用户是否在系统辅助功能中开启了「减弱动态效果」。
+pub fn reduce_motion() -> bool {
+    // SAFETY: `NSWorkspace.sharedWorkspace` 与 `accessibilityDisplayShouldReduceMotion` 为公开 API。
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        workspace
+            .as_ref()
+            .is_some_and(|w| msg_send![w, accessibilityDisplayShouldReduceMotion])
+    }
+}
+
+/// 窗口模式下将红绿灯按钮垂直居中放入高 `bar_height`（逻辑像素）的顶栏中，返回最后一个按钮右边缘
+/// 距窗口左边缘的距离（逻辑像素）；全屏模式下跳过调整并返回 `Some(0.0)`。
+pub fn place_traffic_lights(
+    window: &Window,
+    bar_height: f64,
+    left: f64,
+    zoom: f64,
+) -> Option<f32> {
+    const STYLE_FULL_SCREEN: usize = 1 << 14;
+    const BUTTONS: [usize; 3] = [0, 1, 2];
+
+    let ns_window = ns_window(window)?;
+    let zoom = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    };
+    // SAFETY: `ns_window` 为主线程上有效的 `NSWindow`，所有方法均为 AppKit 公开视图布局接口。
+    unsafe {
+        let style: usize = msg_send![ns_window, styleMask];
+        if style & STYLE_FULL_SCREEN != 0 {
+            return Some(0.0);
+        }
+        let buttons = BUTTONS.map(|kind| {
+            let button: *mut AnyObject = msg_send![ns_window, standardWindowButton: kind];
+            button.as_ref()
+        });
+        let [Some(close), Some(minimize), Some(maximize)] = buttons else {
+            return None;
+        };
+        let container = titlebar_container(close)?;
+
+        let (scaled_bar, scaled_left) = (bar_height * zoom, left * zoom);
+        let window_frame: CGRect = msg_send![ns_window, frame];
+        let mut frame: CGRect = msg_send![container, frame];
+        frame.size.height = scaled_bar;
+        frame.origin.y = window_frame.size.height - scaled_bar;
+        let () = msg_send![container, setFrame: frame];
+
+        let close_frame: CGRect = msg_send![close, frame];
+        let minimize_frame: CGRect = msg_send![minimize, frame];
+        let spacing = minimize_frame.origin.x - close_frame.origin.x;
+
+        let mut end = scaled_left;
+        for (i, button) in [close, minimize, maximize].into_iter().enumerate() {
+            let size: CGRect = msg_send![button, frame];
+            let origin = CGPoint::new(
+                scaled_left + i as f64 * spacing,
+                ((scaled_bar - size.size.height) / 2.0).round(),
+            );
+            let () = msg_send![button, setFrameOrigin: origin];
+            end = origin.x + size.size.width;
+        }
+        Some((end / zoom) as f32)
+    }
+}
+
+unsafe fn titlebar_container(view: &AnyObject) -> Option<&AnyObject> {
+    let mut current = view;
+    for _ in 0..4 {
+        // SAFETY: 调用方保证 `view` 为主线程上有效的 `NSView`。
+        let parent: *mut AnyObject = unsafe { msg_send![current, superview] };
+        current = unsafe { parent.as_ref()? };
+        if current
+            .class()
+            .name()
+            .to_bytes()
+            .ends_with(b"TitlebarContainerView")
+        {
+            return Some(current);
+        }
+    }
+    None
+}
+
 unsafe fn add_raw_method(class: &AnyClass, sel: Sel, imp: Imp, types: &CStr) -> bool {
     let class = (class as *const AnyClass).cast_mut();
     // SAFETY: 由调用方保证 `imp` 与 `types` 签名匹配。
@@ -1025,6 +1156,12 @@ use files::ns_string;
 mod text_input;
 
 pub use text_input::with_inserted_text;
+
+/// 直接零拷贝挂载 `winc-app` 的 macOS `CADisplayLink`（VSync 60–120Hz）模块。
+#[path = "../../winc-app/src/macos/display_link.rs"]
+mod display_link;
+
+pub use display_link::DisplayLink;
 
 static SELECTED_RANGE_HOOKED: OnceLock<()> = OnceLock::new();
 
