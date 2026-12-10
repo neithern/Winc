@@ -48,17 +48,25 @@ jobs:
 
           version = Path("VERSION").read_text(encoding="utf-8").strip()
           core = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
-          if not re.fullmatch(core + r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", version):
+          semver = core + r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
+          if not re.fullmatch(semver, version):
               raise SystemExit(f"Invalid VERSION value: {version!r}")
 
           tag = f"tinc-v{version}"
           if os.environ["GITHUB_EVENT_NAME"] == "push":
               ref_name = os.environ["GITHUB_REF_NAME"]
-              if not re.fullmatch(core, version) or ref_name not in {f"v{version}", f"tinc-v{version}"}:
+              if ref_name.startswith("tinc-v"):
+                  tag_version = ref_name[len("tinc-v"):]
+                  if not re.fullmatch(semver, tag_version):
+                      raise SystemExit(f"Invalid Tinc release tag: {ref_name!r}")
+                  version = tag_version
+                  tag = ref_name
+              elif re.fullmatch(core, version) and ref_name == f"v{version}":
+                  tag = ref_name
+              else:
                   raise SystemExit(
-                      f"Release tag {ref_name!r} must be v{version} or tinc-v{version} matching VERSION"
+                      f"Release tag {ref_name!r} must be tinc-v<semver> or v{version} matching VERSION"
                   )
-              tag = ref_name
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
               print(f"version={version}", file=output)
