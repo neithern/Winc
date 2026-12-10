@@ -2,6 +2,8 @@
 
 /// `herdr-core`（`hc`）终端后端集成。
 pub mod hc;
+/// 轻量级渲染性能采样（由 `TINC_PERF` 环境变量启用）。
+mod perf;
 /// 旁路高清图片预览浮层状态与解码缓存。
 pub mod preview;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
@@ -513,6 +515,12 @@ pub struct TincApp {
     /// 通知外壳命令行入口授权安装/卸载已完成。
     #[cfg(target_os = "macos")]
     notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
+    /// 上一次执行 `redraw` 的时刻（用于按显示器刷新率合并连续 PTY 输出帧）。
+    last_draw: Option<Instant>,
+    /// 延迟到下一个刷新周期触发的 PTY 重绘时刻。
+    pty_redraw_at: Option<Instant>,
+    /// 按需启用的渲染性能采样器（`TINC_PERF`）。
+    perf: Option<perf::PerfStats>,
 }
 
 impl TincApp {
@@ -631,6 +639,9 @@ impl TincApp {
             notify_config,
             #[cfg(target_os = "macos")]
             notify_shell_command,
+            last_draw: None,
+            pty_redraw_at: None,
+            perf: perf::PerfStats::from_env(window_key),
         }
     }
 
@@ -865,10 +876,61 @@ impl TincApp {
 
     /// 标记需要重绘并唤醒系统窗口。
     pub fn request_redraw(&mut self) {
+        self.request_redraw_with(perf::RedrawCause::Other);
+    }
+
+    fn request_redraw_with(&mut self, cause: perf::RedrawCause) {
+        let was_dirty = self.dirty;
+        if let Some(perf) = &mut self.perf {
+            perf.record_request(was_dirty, cause);
+        }
+        if !matches!(cause, perf::RedrawCause::Pty) {
+            self.pty_redraw_at = None;
+        }
+        if was_dirty {
+            return;
+        }
         self.dirty = true;
         if let Some(window) = &self.window {
             window.request_redraw();
         }
+    }
+
+    /// 按当前显示器刷新率计算目标帧间隔（30–120Hz，未检测到时默认 60Hz）。
+    fn frame_interval(&self) -> Duration {
+        let mhz = self
+            .window
+            .as_ref()
+            .and_then(|w| w.current_monitor())
+            .and_then(|m| m.refresh_rate_millihertz())
+            .map(|v| v.clamp(30_000, 120_000));
+        match mhz {
+            Some(rate) => Duration::from_nanos(1_000_000_000_000 / u64::from(rate)),
+            None => Duration::from_micros(16_667),
+        }
+    }
+
+    /// 按刷新率合并高频 PTY 输出重绘；空闲首帧立即绘制以保持输入零延迟。
+    fn schedule_pty_redraw(&mut self) {
+        if self.dirty {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(last) = self.last_draw {
+            let next = last + self.frame_interval();
+            if now < next {
+                self.pty_redraw_at = Some(self.pty_redraw_at.map_or(next, |cur| cur.min(next)));
+                return;
+            }
+        }
+        self.pty_redraw_at = None;
+        self.request_redraw_with(perf::RedrawCause::Pty);
+    }
+
+    fn is_pane_in_active_tab(&self, id: u16) -> bool {
+        self.tabs
+            .get(self.active)
+            .is_some_and(|t| t.panes().any(|p| p.id == id))
     }
 
     /// 窗口尺寸变化处理。
@@ -938,8 +1000,17 @@ impl TincApp {
             };
             match client.poll() {
                 Poll::Message(msg) => {
-                    self.handle_message(msg);
-                    changed = true;
+                    if self.perf.is_some()
+                        && let Some((tab_id, is_frame)) = pty_msg_meta(&msg)
+                    {
+                        let is_active = self.is_pane_in_active_tab(tab_id);
+                        if let Some(perf) = &mut self.perf {
+                            perf.record_pty_msg(is_frame, is_active);
+                        }
+                    }
+                    if self.handle_message(msg) {
+                        changed = true;
+                    }
                 }
                 Poll::Empty => break,
                 Poll::Closed => {
@@ -955,11 +1026,12 @@ impl TincApp {
             changed = true;
         }
         if changed {
-            self.request_redraw();
+            self.schedule_pty_redraw();
         }
     }
 
-    fn handle_message(&mut self, msg: FromHelper) {
+    /// 处理单条辅助进程消息；仅当消息影响当前可见界面或顶栏展示时返回 `true`。
+    fn handle_message(&mut self, msg: FromHelper) -> bool {
         match msg {
             FromHelper::Hello { magic, version, .. } => {
                 if magic == MAGIC && version == VERSION {
@@ -971,8 +1043,10 @@ impl TincApp {
                     self.client = None;
                     self.error = Some("winc-pty 协议版本不匹配".to_owned());
                 }
+                true
             }
             FromHelper::Frame { tab: id, frame } => {
+                let active = self.is_pane_in_active_tab(id);
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.apply(frame);
                     if let Some(blocks) = tab.early_blocks.take() {
@@ -980,8 +1054,11 @@ impl TincApp {
                     }
                     tab.credit_due = true;
                 }
-                self.fetch_missing_history();
+                if active {
+                    self.fetch_missing_history();
+                }
                 self.notify_ipc_waiters(id, WaitEvent::Frame);
+                active
             }
             FromHelper::History {
                 tab: id,
@@ -1012,8 +1089,10 @@ impl TincApp {
                             if !more {
                                 find.loaded = true;
                                 self.recompute_find();
+                                return true;
                             }
                         }
+                        false
                     }
                     Some(ReqKind::Copy) => {
                         if let Some(tab) = self.pane_by_id_mut(id) {
@@ -1031,6 +1110,7 @@ impl TincApp {
                         {
                             let _ = cb.set_text(text);
                         }
+                        false
                     }
                     Some(ReqKind::CopyBlockOutput(block_id)) => {
                         if let Some(tab) = self.pane_by_id_mut(id) {
@@ -1042,34 +1122,48 @@ impl TincApp {
                         if !still_waiting {
                             self.finish_copy_block_output(id, block_id);
                         }
+                        false
                     }
                     _ => {
                         if let Some(tab) = self.pane_by_id_mut(id) {
                             tab.store_history(start, lines);
                         }
+                        self.is_pane_in_active_tab(id)
                     }
                 }
             }
             FromHelper::Event { tab: id, event } => match event {
                 Event::Title(title) => {
-                    if let Some(tab) = self.pane_by_id_mut(id) {
+                    if let Some(tab) = self.pane_by_id_mut(id)
+                        && tab.title != title
+                    {
                         tab.title = title;
+                        true
+                    } else {
+                        false
                     }
                 }
                 Event::Cwd(path) => {
-                    if let Some(tab) = self.pane_by_id_mut(id) {
+                    if let Some(tab) = self.pane_by_id_mut(id)
+                        && tab.cwd != path
+                    {
                         tab.cwd = path;
+                        tab.name.is_empty() && tab.title.is_empty()
+                    } else {
+                        false
                     }
                 }
                 Event::Clipboard(text) => {
                     if let Some(cb) = &mut self.clipboard {
                         let _ = cb.set_text(text);
                     }
+                    false
                 }
                 Event::Link(link, uri) => {
                     if let Some(tab) = self.pane_by_id_mut(id) {
                         tab.set_link(link, uri);
                     }
+                    false
                 }
                 Event::Status(status) => {
                     let is_viewed = self.is_pane_viewed(id);
@@ -1121,11 +1215,13 @@ impl TincApp {
                         crate::macos::post_notification(title, subtitle, body);
                     }
                     self.notify_ipc_waiters(id, WaitEvent::Status);
+                    changed
                 }
                 Event::Bell => {
                     if !self.focused {
                         self.request_attention();
                     }
+                    false
                 }
                 Event::Notify { title, body } => {
                     if !self.focused {
@@ -1144,50 +1240,60 @@ impl TincApp {
                         };
                         crate::macos::post_notification(display_title, "", &body);
                     }
+                    false
                 }
-                Event::Open { .. } | Event::Command(_) => {}
+                Event::Open { .. } | Event::Command(_) => false,
             },
             FromHelper::Blocks {
                 tab: id,
                 blocks,
                 early,
             } => {
+                if early {
+                    if let Some(tab) = self.pane_by_id_mut(id) {
+                        tab.early_blocks = Some(blocks);
+                    }
+                    return false;
+                }
+                let is_active = self.is_pane_in_active_tab(id);
                 let is_viewed = self.is_pane_viewed(id);
                 let mut notify_attention = false;
+                let mut unseen_changed = false;
                 if let Some(tab) = self.pane_by_id_mut(id) {
-                    if early {
-                        tab.early_blocks = Some(blocks);
-                    } else {
-                        let prev_last = tab.blocks.last().map(|b| (b.id, b.exit));
-                        let new_done = blocks.last().and_then(|b| {
-                            let exit = b.exit?;
-                            if prev_last == Some((b.id, Some(exit))) {
-                                return None;
-                            }
-                            let long_or_failed = exit != 0 || b.duration.is_some_and(|ms| ms >= 10_000);
-                            long_or_failed.then_some(exit != 0)
-                        });
-                        tab.set_blocks(blocks);
-                        if let Some(failed) = new_done {
-                            if !is_viewed {
-                                tab.unseen = Some(failed);
-                            }
-                            if !self.focused {
-                                notify_attention = true;
-                            }
+                    let prev_last = tab.blocks.last().map(|b| (b.id, b.exit));
+                    let new_done = blocks.last().and_then(|b| {
+                        let exit = b.exit?;
+                        if prev_last == Some((b.id, Some(exit))) {
+                            return None;
+                        }
+                        let long_or_failed = exit != 0 || b.duration.is_some_and(|ms| ms >= 10_000);
+                        long_or_failed.then_some(exit != 0)
+                    });
+                    tab.set_blocks(blocks);
+                    if let Some(failed) = new_done {
+                        if !is_viewed {
+                            tab.unseen = Some(failed);
+                            unseen_changed = true;
+                        }
+                        if !self.focused {
+                            notify_attention = true;
                         }
                     }
                 }
                 if notify_attention {
                     self.request_attention();
                 }
-                if !early {
-                    self.notify_ipc_waiters(id, WaitEvent::Blocks);
-                }
+                self.notify_ipc_waiters(id, WaitEvent::Blocks);
+                is_active || unseen_changed
             }
             FromHelper::Process { tab: id, name } => {
-                if let Some(tab) = self.pane_by_id_mut(id) {
+                if let Some(tab) = self.pane_by_id_mut(id)
+                    && tab.process != name
+                {
                     tab.process = name;
+                    true
+                } else {
+                    false
                 }
             }
             FromHelper::Exited { tab: id, code } => {
@@ -1197,7 +1303,7 @@ impl TincApp {
                     .is_some_and(|hp| !hp.starting && !hp.addr.is_empty())
                 {
                     self.on_hc_attach_exited(id);
-                    return;
+                    return false;
                 }
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.ended = Some(TabEnd::Exited(code));
@@ -1206,12 +1312,14 @@ impl TincApp {
                 if code == 0 {
                     self.close_pane_by_id(id);
                 }
+                true
             }
             FromHelper::Disconnected { tab: id } => {
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.ended = Some(TabEnd::Disconnected);
                 }
                 self.notify_ipc_waiters(id, WaitEvent::Disconnected);
+                true
             }
             FromHelper::Failed {
                 tab: id,
@@ -1221,6 +1329,7 @@ impl TincApp {
             } => {
                 self.close_pane_by_id(id);
                 self.error = Some(format!("启动 {program} 失败：{error}"));
+                true
             }
         }
     }
@@ -3457,7 +3566,7 @@ impl TincApp {
         if std::mem::take(&mut tab.credit_due) {
             client.send(&ToHelper::Credit { tab: tab.id });
         }
-        self.request_redraw();
+        self.request_redraw_with(perf::RedrawCause::Input);
     }
 
     /// 把窗口坐标 `(x, y)` 换算成当前前台窗格内的绝对行列 `Point`（按宽字符边界对齐）。
@@ -4679,9 +4788,10 @@ impl TincApp {
                 if let Some(point) = self.point_at(x, y)
                     && let Some(tab) = self.tabs.get_mut(self.active)
                     && let Some(sel) = &mut tab.selection
+                    && sel.head != point
                 {
                     sel.head = point;
-                    self.request_redraw();
+                    self.request_redraw_with(perf::RedrawCause::MouseMove);
                 }
                 return;
             }
@@ -4733,7 +4843,7 @@ impl TincApp {
             self.hover_sticky = sticky;
             self.hover_link = link;
             self.update_cursor_icon();
-            self.request_redraw();
+            self.request_redraw_with(perf::RedrawCause::MouseMove);
         }
         if hit.is_none()
             && split.is_none()
@@ -5872,7 +5982,7 @@ impl TincApp {
             tab.set_scroll_position(pos + f64::from(delta_lines));
         }
         self.fetch_missing_history();
-        self.request_redraw();
+        self.request_redraw_with(perf::RedrawCause::Wheel);
     }
 
     /// 处理窗口焦点变化。
@@ -5898,14 +6008,20 @@ impl TincApp {
 
     /// 绘制当前帧（委托 `crate::view::draw`）。
     pub fn redraw(&mut self) {
+        let frame_start = Instant::now();
+        let t_redraw = self.perf.is_some().then_some(frame_start);
         self.dirty = false;
+        self.pty_redraw_at = None;
+        self.last_draw = Some(frame_start);
         let Some(mut renderer) = self.renderer.take() else {
             return;
         };
         self.window_size = renderer.logical_size();
+        let t_draw = t_redraw.map(|_| Instant::now());
         let _ = renderer.draw(|frame| {
             crate::view::draw(self, frame);
         });
+        let draw_us = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
         self.renderer = Some(renderer);
         if self.ime_cursor != self.last_ime_cursor {
             self.last_ime_cursor = self.ime_cursor;
@@ -5917,6 +6033,15 @@ impl TincApp {
             }
         }
         self.send_visible_credits();
+        if let Some(start) = t_redraw {
+            let redraw_us = start.elapsed().as_micros() as u64;
+            let (panes, rows) = self.tabs.get(self.active).map_or((0, 0), |tab| {
+                (tab.pane_count(), tab.panes().map(|p| p.grid_rows()).sum())
+            });
+            if let Some(perf) = &mut self.perf {
+                perf.record_frame(draw_us, redraw_us, panes, rows);
+            }
+        }
     }
 
     /// 返回下次需要唤醒的时刻（光标闪烁、光标沉降、拖选自动滚动、IPC 等待超时等）。
@@ -6052,7 +6177,22 @@ impl TincApp {
             }
         }
 
+        let mut redraw_pty = false;
+        if let Some(at) = self.pty_redraw_at {
+            if now >= at {
+                self.pty_redraw_at = None;
+                redraw_pty = true;
+            } else {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        }
+
+        let minimized = self
+            .window
+            .as_ref()
+            .is_some_and(|w| w.is_minimized() == Some(true));
         let needs_blink = self.focused
+            && !minimized
             && match self.focus {
                 Focus::Terminal => {
                     !self.settings.open
@@ -6076,10 +6216,29 @@ impl TincApp {
             redraw = true;
         }
 
-        if redraw {
-            self.request_redraw();
+        if let Some(perf) = &mut self.perf {
+            perf.maybe_report(now);
+        }
+        if redraw_pty {
+            self.request_redraw_with(perf::RedrawCause::Pty);
+        } else if redraw {
+            self.request_redraw_with(perf::RedrawCause::Timer);
         }
         due
+    }
+}
+
+fn pty_msg_meta(msg: &FromHelper) -> Option<(u16, bool)> {
+    match msg {
+        FromHelper::Frame { tab, .. } => Some((*tab, true)),
+        FromHelper::History { tab, .. }
+        | FromHelper::Event { tab, .. }
+        | FromHelper::Blocks { tab, .. }
+        | FromHelper::Process { tab, .. }
+        | FromHelper::Exited { tab, .. }
+        | FromHelper::Disconnected { tab, .. }
+        | FromHelper::Failed { tab, .. } => Some((*tab, false)),
+        FromHelper::Hello { .. } => None,
     }
 }
 

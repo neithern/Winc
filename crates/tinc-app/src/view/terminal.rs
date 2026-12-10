@@ -456,6 +456,7 @@ fn draw_pane(
     let origin = view.y - cut * lh;
     let count = tab.grid_rows() as u64 + 2;
     let mut cursor_y = None;
+    let mut marks = Vec::new();
 
     for (r, view_row) in tab.rows_from(first, count).into_iter().enumerate() {
         let y = origin + r as f32 * lh;
@@ -478,7 +479,7 @@ fn draw_pane(
             continue;
         };
 
-        let mut marks = Vec::new();
+        marks.clear();
         if jumped.is_some_and(|b| b.command == number) {
             marks.push((0, usize::from(tab.size.cols), p.current_line));
         }
