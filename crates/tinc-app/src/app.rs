@@ -243,6 +243,8 @@ pub(crate) enum HeaderHit {
     FindRegex,
     /// 查找条主体。
     FindBar,
+    /// 关闭底部浮动错误提示条的按钮。
+    DismissError,
 }
 
 /// 正在进行的鼠标拖动。
@@ -496,6 +498,8 @@ pub struct TincApp {
     ssh_hosts_cache: Vec<String>,
     /// 启动或运行期错误信息。
     pub error: Option<String>,
+    /// 非致命错误提示浮条的自动消失时刻。
+    error_until: Option<Instant>,
     /// 剪贴板句柄。
     clipboard: Option<arboard::Clipboard>,
     /// 是否已请求关闭窗口。
@@ -619,6 +623,7 @@ impl TincApp {
             hc_machines_cache: Vec::new(),
             ssh_hosts_cache: Vec::new(),
             error: None,
+            error_until: None,
             clipboard: arboard::Clipboard::new().ok(),
             should_close: false,
             wake,
@@ -4457,6 +4462,7 @@ impl TincApp {
             HeaderHit::FindCase => ("区分大小写", None),
             HeaderHit::FindWord => ("全字匹配", None),
             HeaderHit::FindRegex => ("使用正则表达式", None),
+            HeaderHit::DismissError => ("关闭提示", None),
             HeaderHit::Tab(_) | HeaderHit::Restart | HeaderHit::FindBar => return None,
         })
     }
@@ -5042,6 +5048,11 @@ impl TincApp {
                     HeaderHit::FindBar => {
                         self.focus = Focus::Find;
                         self.reset_blink();
+                        self.request_redraw();
+                    }
+                    HeaderHit::DismissError => {
+                        self.error = None;
+                        self.error_until = None;
                         self.request_redraw();
                     }
                 }
@@ -5927,12 +5938,27 @@ impl TincApp {
             self.ipc_waiters = remaining;
         }
 
+        if self.error.is_some() && !self.tabs.is_empty() {
+            let until = *self
+                .error_until
+                .get_or_insert_with(|| now + Duration::from_secs(6));
+            if now >= until {
+                self.error = None;
+                self.error_until = None;
+                redraw = true;
+            } else {
+                due = Some(due.map_or(until, |d| d.min(until)));
+            }
+        } else if self.error.is_none() {
+            self.error_until = None;
+        }
+
         if let Some(at) = self.frame_due {
             if now >= at {
                 self.frame_due = None;
                 self.note_window_frame();
             } else {
-                due = Some(at);
+                due = Some(due.map_or(at, |d| d.min(at)));
             }
         }
 

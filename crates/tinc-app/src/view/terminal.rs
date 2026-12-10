@@ -28,8 +28,8 @@ use crate::app::{App, Focus, HeaderHit, TermFind};
 use crate::field::TextField;
 use crate::icons;
 use crate::theme::{
-    BUTTON, BUTTON_GAP, BUTTON_SMALL, Palette, RADIUS_ROW, RADIUS_TAB, TAB_HEIGHT, TOGGLE_W,
-    TOP_BAR,
+    BUTTON, BUTTON_GAP, BUTTON_SMALL, Palette, RADIUS_BAR, RADIUS_ROW, RADIUS_TAB, TAB_HEIGHT,
+    TOGGLE_W, TOP_BAR,
 };
 use grid::{Colors, draw_cursor, draw_line, draw_preedit, preedit_x, width_at};
 
@@ -49,13 +49,14 @@ const DIVIDER: f32 = 1.0;
 /// 工具提示单行高度（逻辑像素，与 Winc `view/tooltip.rs` 一致）。
 const TIP_LINE: f32 = 18.0;
 
-/// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条与按钮工具提示。
+/// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条、浮动提示条与按钮工具提示。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits.clear();
     app.ime_cursor = None;
     draw_header(app, frame);
     draw_panes(app, frame);
     draw_find(app, frame);
+    draw_error_toast(app, frame);
     draw_tooltip(app, frame);
 }
 
@@ -375,7 +376,9 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let body = app.body_rect();
-    if let Some(err) = app.error.clone() {
+    if app.tabs.is_empty()
+        && let Some(err) = app.error.clone()
+    {
         let grid = App::grid_rect_for(body);
         let row = Rect::new(grid.x, grid.y, grid.w, app.fonts.terminal_line_height);
         ui_text(frame, app, grid.x, row, &err, p.error, grid);
@@ -1133,4 +1136,94 @@ fn draw_tip_card(
             ui_text_small(frame, app, sx, row, key, p.text_dim, rect);
         }
     });
+}
+
+/// 有活跃终端标签时，在右上角绘制对齐 Winc 标准样式的 Toast 提示卡（左侧状态图标、白/深底浮卡、
+/// 正文+淡色说明双行布局、右侧关闭按钮，6 秒后自动消失）。
+fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>) {
+    if app.tabs.is_empty() {
+        return;
+    }
+    let Some(err) = app.error.clone() else {
+        return;
+    };
+    const NOTICE_MARGIN: f32 = 8.0;
+    const NOTICE_ICON_X: f32 = 16.0;
+    const NOTICE_TEXT_X: f32 = 30.0;
+    const NOTICE_H: f32 = 36.0;
+    const LINE_HEIGHT_RATIO: f32 = 1.4;
+
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let body = app.body_rect();
+    let (size, small) = (app.fonts.ui, app.fonts.ui_small);
+    let (raw_msg, raw_detail) = match err.split_once('：') {
+        Some((head, tail)) if !head.trim().is_empty() && !tail.trim().is_empty() => {
+            (head.trim(), Some(tail.trim()))
+        }
+        _ => (err.as_str(), None),
+    };
+    let is_warning = err.contains("已回退") || err.contains("等待");
+
+    let close_w = BUTTON_SMALL + 6.0;
+    let pad = NOTICE_TEXT_X + 16.0;
+    let max_room = (body.w - 2.0 * NOTICE_MARGIN - 20.0 - pad - close_w)
+        .clamp(80.0, 480.0);
+    let message = truncate_end(frame, raw_msg, size, max_room);
+    let detail = raw_detail.map(|d| truncate_end(frame, d, small, max_room));
+    let text_w = frame.measure(Font::ui(size), &message).max(
+        detail
+            .as_ref()
+            .map_or(0.0, |d| frame.measure(Font::ui(small), d)),
+    );
+    let width = (text_w + pad + close_w).ceil();
+    let detail_h = detail
+        .as_ref()
+        .map_or(0.0, |_| (small * LINE_HEIGHT_RATIO).round());
+    let height = NOTICE_H + detail_h;
+    let top = if app.find.is_some() {
+        body.y + NOTICE_MARGIN + 44.0
+    } else {
+        body.y + NOTICE_MARGIN
+    };
+    let x = (body.right() - NOTICE_MARGIN - width)
+        .max(body.x + NOTICE_MARGIN)
+        .round();
+    let rect = Rect::new(x, top.round(), width, height);
+    let line_h = (size * LINE_HEIGHT_RATIO).round();
+    let message_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
+
+    draw_card_frame(frame, p, rect, RADIUS_BAR);
+    frame.rounded(rect, RADIUS_BAR, p.popup_bg);
+
+    let icon_center = (rect.x + NOTICE_ICON_X, message_row.y + message_row.h / 2.0);
+    if is_warning {
+        icons::warning(frame, icon_center, p.warning, rect);
+    } else {
+        icons::error(frame, icon_center, p.error, rect);
+    }
+
+    let text_x = rect.x + NOTICE_TEXT_X;
+    ui_text(frame, app, text_x, message_row, &message, p.text, rect);
+    if let Some(detail) = &detail {
+        let row = Rect::new(rect.x, message_row.bottom(), rect.w, detail_h);
+        ui_text_small(frame, app, text_x, row, detail, p.text_muted, rect);
+    }
+
+    let close = Rect::new(
+        rect.right() - 6.0 - BUTTON_SMALL,
+        rect.y + (rect.h - BUTTON_SMALL) / 2.0,
+        BUTTON_SMALL,
+        BUTTON_SMALL,
+    );
+    let hovered = app.hover == Some(HeaderHit::DismissError);
+    draw_button(frame, p, close, rect, hovered, false);
+    icons::close(
+        frame,
+        center(close),
+        6.0,
+        if hovered { p.text } else { p.text_muted },
+        close,
+    );
+    app.header_hits.push((close, HeaderHit::DismissError));
 }
