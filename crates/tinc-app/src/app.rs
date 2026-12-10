@@ -221,8 +221,8 @@ pub(crate) enum HeaderHit {
     Close(usize),
     /// 新建标签按钮 `+`。
     New,
-    /// `+` 右侧的本地 Shell 下拉按钮。
-    ShellMenu,
+    /// 顶栏右侧「连接至…」SSH 目标下拉按钮。
+    ConnectMenu,
     /// 拆分终端按钮。
     Split,
     /// 查找按钮（放大镜）。
@@ -488,6 +488,8 @@ pub struct TincApp {
     hc_live_cache: Vec<hc::HcLiveItem>,
     /// 最近一次 `hc machine ls --json` 缓存的远程机器列表，供远端新建菜单点击索引。
     hc_machines_cache: Vec<hc::HcMachine>,
+    /// 最近一次从本机 `~/.ssh/config` 扫描出的 SSH 主机缓存，供「连接至…」菜单点击索引。
+    ssh_hosts_cache: Vec<String>,
     /// 启动或运行期错误信息。
     pub error: Option<String>,
     /// 剪贴板句柄。
@@ -609,6 +611,7 @@ impl TincApp {
             hc_rx,
             hc_live_cache: Vec::new(),
             hc_machines_cache: Vec::new(),
+            ssh_hosts_cache: Vec::new(),
             error: None,
             clipboard: arboard::Clipboard::new().ok(),
             should_close: false,
@@ -4365,7 +4368,7 @@ impl TincApp {
         let mac = cfg!(target_os = "macos");
         Some(match hit {
             HeaderHit::New => ("新建终端", Some(if mac { "⌘T" } else { "Ctrl+Shift+T" })),
-            HeaderHit::ShellMenu => ("选择 Shell", None),
+            HeaderHit::ConnectMenu => ("连接到 SSH 主机", None),
             HeaderHit::Split => ("拆分终端", Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
             HeaderHit::Find => ("查找", Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
             HeaderHit::Close(_) => ("关闭标签", Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
@@ -4901,7 +4904,7 @@ impl TincApp {
                     }
                     HeaderHit::Close(i) => self.close_tab(i),
                     HeaderHit::New => self.new_tab(Vec::new()),
-                    HeaderHit::ShellMenu => self.show_shell_menu(rect.x, rect.bottom() + 2.0),
+                    HeaderHit::ConnectMenu => self.show_connect_menu(rect.x, rect.bottom() + 2.0),
                     HeaderHit::Split => self.split_active_tab(),
                     HeaderHit::Find => {
                         if self.find.is_some() {
@@ -5357,6 +5360,25 @@ impl TincApp {
                     self.new_hc_tab_on_machine(machine.name);
                 }
             }
+            MenuCommand::ConnectSshHost(i) => {
+                if let Some(host) = self.ssh_hosts_cache.get(i).cloned() {
+                    self.connect_ssh_host(host);
+                }
+            }
+        }
+    }
+
+    /// 在新标签中连接到本机 `~/.ssh/config` 中的指定 SSH 主机。
+    fn connect_ssh_host(&mut self, host: String) {
+        if self.use_hc_backend() {
+            self.open_hc_ssh_url(SshUrlSpec {
+                target: host.clone(),
+                host_name: host.clone(),
+                cwd: String::new(),
+                ssh_args: vec![host],
+            });
+        } else {
+            self.new_tab_with_shell(Vec::new(), Some(("ssh".to_owned(), vec![host])));
         }
     }
 
@@ -5463,39 +5485,40 @@ impl TincApp {
     fn show_start_folder_menu(&mut self) {}
 
     #[cfg(target_os = "macos")]
-    fn show_shell_menu(&mut self, x: f32, y: f32) {
+    fn show_connect_menu(&mut self, x: f32, y: f32) {
         use crate::menu::ContextItem;
         let Some(window) = self.window.clone() else {
             return;
         };
+        self.ssh_hosts_cache = local_ssh_hosts();
         let mut items: Vec<Option<ContextItem>> = self
-            .shells
+            .ssh_hosts_cache
             .iter()
             .enumerate()
-            .map(|(i, s)| {
+            .map(|(i, host)| {
                 Some(ContextItem {
-                    title: Cow::Owned(s.name.clone()),
-                    command: MenuCommand::NewTabWithShell(i),
+                    title: Cow::Owned(host.clone()),
+                    command: MenuCommand::ConnectSshHost(i),
                     enabled: true,
                 })
             })
             .collect();
         if items.is_empty() {
             items.push(Some(ContextItem {
-                title: Cow::Borrowed("默认 Shell"),
+                title: Cow::Borrowed("未在 ~/.ssh/config 中找到 SSH 主机"),
                 command: MenuCommand::NewTab,
-                enabled: true,
+                enabled: false,
             }));
         }
         if self.hc_available {
             items.push(None);
             items.push(Some(ContextItem {
-                title: Cow::Borrowed("附加到 herdr-core 终端…"),
+                title: Cow::Borrowed("附加 herdr-core 终端…"),
                 command: MenuCommand::AttachHcMenu,
                 enabled: true,
             }));
             items.push(Some(ContextItem {
-                title: Cow::Borrowed("在远程 herdr-core 机器新建终端…"),
+                title: Cow::Borrowed("远程 herdr-core 机器…"),
                 command: MenuCommand::RemoteHcMachinesMenu,
                 enabled: true,
             }));
@@ -5504,7 +5527,7 @@ impl TincApp {
     }
 
     #[cfg(not(target_os = "macos"))]
-    fn show_shell_menu(&mut self, _x: f32, _y: f32) {}
+    fn show_connect_menu(&mut self, _x: f32, _y: f32) {}
 
     #[cfg(target_os = "macos")]
     fn show_context_menu(&mut self, x: f32, y: f32) {
@@ -6565,6 +6588,130 @@ fn local_image_at_col(text: &str, col: usize, cwd: &[u8]) -> Option<(usize, usiz
         return None;
     }
     None
+}
+
+/// 读取本机 `~/.ssh/config` 及其 `Include` 引入文件中列出的 SSH 主机别名（跳过通配符，按出现顺序去重）。
+fn local_ssh_hosts() -> Vec<String> {
+    let mut hosts = Vec::new();
+    if let Some(path) = ssh_config_path() {
+        ssh_hosts_in(&path, 0, &mut hosts);
+    }
+    hosts
+}
+
+fn ssh_config_path() -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+    Some(PathBuf::from(home).join(".ssh").join("config"))
+}
+
+const SSH_INCLUDE_DEPTH: usize = 16;
+
+fn ssh_hosts_in(path: &Path, depth: usize, hosts: &mut Vec<String>) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for host in ssh_config_hosts(&text) {
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    if depth == SSH_INCLUDE_DEPTH {
+        return;
+    }
+    let base = ssh_config_path().and_then(|config| config.parent().map(Path::to_path_buf));
+    let home = base.as_deref().and_then(Path::parent);
+    for included in ssh_arguments(&text, "include") {
+        let pattern = match (included.strip_prefix("~/"), home, &base) {
+            (Some(rest), Some(home), _) => home.join(rest),
+            (None, _, Some(base)) => base.join(&included),
+            _ => PathBuf::from(&included),
+        };
+        for file in ssh_matching_files(&pattern) {
+            ssh_hosts_in(&file, depth + 1, hosts);
+        }
+    }
+}
+
+fn ssh_matching_files(pattern: &Path) -> Vec<PathBuf> {
+    let name = pattern.file_name().and_then(|name| name.to_str());
+    let (Some(name), Some(dir)) = (name, pattern.parent()) else {
+        return Vec::new();
+    };
+    if !name.contains(['*', '?']) {
+        return vec![pattern.to_path_buf()];
+    }
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut files: Vec<PathBuf> = entries
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|found| ssh_wild(name, found))
+        })
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    files
+}
+
+fn ssh_wild(pattern: &str, name: &str) -> bool {
+    let (pattern, name): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    let mut reach = vec![false; name.len() + 1];
+    reach[0] = true;
+    for symbol in pattern {
+        let mut next = vec![false; name.len() + 1];
+        next[0] = reach[0] && symbol == '*';
+        for i in 1..=name.len() {
+            next[i] = match symbol {
+                '*' => reach[i] || next[i - 1],
+                '?' => reach[i - 1],
+                other => reach[i - 1] && other == name[i - 1],
+            };
+        }
+        reach = next;
+    }
+    reach[name.len()]
+}
+
+fn ssh_arguments(text: &str, keyword: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let split = line.find(|c: char| c.is_whitespace() || c == '=');
+        let (word, rest) = line.split_at(split.unwrap_or(line.len()));
+        if !word.eq_ignore_ascii_case(keyword) {
+            continue;
+        }
+        let rest = rest.trim_start().strip_prefix('=').unwrap_or(rest);
+        let mut quoted = false;
+        let words = rest.split(|c: char| {
+            quoted ^= c == '"';
+            !quoted && c.is_whitespace()
+        });
+        found.extend(
+            words
+                .map(|word| word.trim_matches('"'))
+                .filter(|word| !word.is_empty())
+                .map(str::to_owned),
+        );
+    }
+    found
+}
+
+fn ssh_config_hosts(text: &str) -> Vec<String> {
+    let mut hosts = Vec::new();
+    for name in ssh_arguments(text, "host") {
+        if !name.contains(['*', '?', '!'])
+            && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+            && !hosts.contains(&name)
+        {
+            hosts.push(name);
+        }
+    }
+    hosts
 }
 
 /// 将 `ssh://` 链接解析为 `ssh` 命令行参数（支持用户名、IPv4/IPv6 主机与端口）。
