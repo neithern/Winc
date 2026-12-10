@@ -858,14 +858,18 @@ fn draw_integration_page(
         &[SettingKey::Prompt, SettingKey::ShellIntegration],
     );
 
-    // 2. 后端分组：选中 herdr-core 时在「终端后端」下方自动展示安装状态与安装/更新按钮。
+    // 2. 后端分组：选中 herdr-core 时联动展示安装状态行与「在 Herdr 中显示」开关。
     let y = y + SETTINGS_GROUP_GAP;
     let y = draw_heading(app, frame, x, y, w, "后端", clip);
-    let show_hc_status = app.hc_config.backend == TerminalBackend::HerdrCore;
+    let use_hc = app.hc_config.backend == TerminalBackend::HerdrCore;
     let backend_h = setting_row_height(SettingKey::TerminalBackend);
-    let status_h = if show_hc_status { SETTINGS_ROW } else { 0.0 };
     let show_in_herdr_h = setting_row_height(SettingKey::HcShowInHerdr);
-    let backend_group = Rect::new(x, y, w, backend_h + status_h + show_in_herdr_h);
+    let extra_h = if use_hc {
+        SETTINGS_ROW + show_in_herdr_h
+    } else {
+        0.0
+    };
+    let backend_group = Rect::new(x, y, w, backend_h + extra_h);
     frame.rect_clipped(backend_group, RADIUS_CARD, p.group_bg, clip);
 
     let mut ry = y;
@@ -873,16 +877,16 @@ fn draw_integration_page(
     draw_setting_row(app, frame, r_backend, SettingKey::TerminalBackend, clip);
     ry += backend_h;
 
-    if show_hc_status {
+    if use_hc {
         draw_separator(frame, p, x, ry, w, clip);
         let r_status = Rect::new(x, ry, w, SETTINGS_ROW);
         draw_hc_status_row(app, frame, r_status, clip);
         ry += SETTINGS_ROW;
-    }
 
-    draw_separator(frame, p, x, ry, w, clip);
-    let r_show = Rect::new(x, ry, w, show_in_herdr_h);
-    draw_setting_row(app, frame, r_show, SettingKey::HcShowInHerdr, clip);
+        draw_separator(frame, p, x, ry, w, clip);
+        let r_show = Rect::new(x, ry, w, show_in_herdr_h);
+        draw_setting_row(app, frame, r_show, SettingKey::HcShowInHerdr, clip);
+    }
     let y = backend_group.bottom();
 
     // 3. 系统分组（macOS：默认终端与 tinc 命令）。
