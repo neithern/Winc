@@ -11,6 +11,7 @@ use winc_i18n::t;
 use super::*;
 use crate::app::settings::{DEFAULT_FONT_WEIGHT, Hit, Page, SettingKey, ZOOM_STEPS, is_changed};
 use crate::app::terminal::command_words;
+use crate::app::hc::TerminalBackend;
 use crate::app::{App, Focus};
 use crate::icons::{self, Direction};
 use crate::theme::{
@@ -211,6 +212,8 @@ fn setting_desc(key: SettingKey) -> Option<&'static str> {
         SettingKey::ShellIntegration => Some("按命令分块显示输出，追踪当前目录"),
         SettingKey::Prompt => Some("替换默认提示符，显示目录、Git 分支和退出状态"),
         SettingKey::ConfirmClose => Some("关闭仍有程序运行的标签页前先确认"),
+        SettingKey::TerminalBackend => Some("使用 herdr-core 托管新终端，支持关窗保活与手机端接入"),
+        SettingKey::HcShowInHerdr => Some("为新建的 herdr-core 终端添加空间标签以同步到 Herdr App"),
         _ => None,
     }
 }
@@ -252,7 +255,7 @@ fn draw_label_with_reset(
     let x = row.x + SETTINGS_INSET;
     let end = ui_text(frame, app, x, title_rect, label, p.text, clip);
     if let Some(key) = key
-        && is_changed(&app.config, key)
+        && is_changed(&app.config, &app.hc_config, key)
     {
         let hovered = app.settings.hover == Some(Hit::Reset(key));
         let color = if hovered { p.accent } else { p.text_dim };
@@ -385,6 +388,17 @@ fn draw_setting_row(
             Some(key),
             app.config.terminal_confirm_close != Some(false),
             Hit::ConfirmClose,
+            clip,
+        ),
+        SettingKey::TerminalBackend => draw_terminal_backend_row(app, frame, row, clip),
+        SettingKey::HcShowInHerdr => draw_switch_row(
+            app,
+            frame,
+            row,
+            "在 Herdr App 中显示",
+            Some(key),
+            app.hc_config.show_in_herdr,
+            Hit::HcShowInHerdr,
             clip,
         ),
     }
@@ -761,7 +775,7 @@ fn draw_terminal_page(
     );
     y += SETTINGS_GROUP_GAP;
 
-    draw_setting_group(
+    y = draw_setting_group(
         app,
         frame,
         clip,
@@ -779,6 +793,18 @@ fn draw_terminal_page(
             SettingKey::Prompt,
             SettingKey::ConfirmClose,
         ],
+    );
+    y += SETTINGS_GROUP_GAP;
+
+    draw_setting_group(
+        app,
+        frame,
+        clip,
+        x,
+        w,
+        y,
+        "后端与保活",
+        &[SettingKey::TerminalBackend, SettingKey::HcShowInHerdr],
     )
 }
 
@@ -1201,6 +1227,79 @@ fn draw_cursor_style_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: 
         let hit = seg.intersect(clip);
         if hit.h > 0.0 && hit.w > 0.0 {
             app.settings.hits.push((hit, Hit::CursorStyle(style)));
+        }
+    }
+}
+
+fn draw_terminal_backend_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let hc_label = if app.hc_available {
+        "herdr-core"
+    } else {
+        "herdr-core (未安装)"
+    };
+    let choices = [
+        (TerminalBackend::Local, "内置 PTY", 72.0f32),
+        (
+            TerminalBackend::HerdrCore,
+            hc_label,
+            if app.hc_available { 88.0 } else { 132.0 },
+        ),
+    ];
+    let track_w: f32 = choices.iter().map(|(_, _, sw)| *sw).sum::<f32>() + SEGMENT_SPACING * 2.0;
+    let track = Rect::new(
+        row.right() - SETTINGS_INSET - track_w,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        track_w,
+        SETTINGS_CONTROL_H,
+    );
+    draw_label_with_reset(
+        app,
+        frame,
+        row,
+        "终端后端",
+        Some(SettingKey::TerminalBackend),
+        track.x,
+        clip,
+    );
+    let current = app.hc_config.backend;
+    let seg_at = |i: usize| {
+        let offset: f32 = choices[..i].iter().map(|(_, _, sw)| *sw).sum();
+        Rect::new(
+            track.x + SEGMENT_SPACING + offset,
+            track.y + SEGMENT_SPACING,
+            choices[i].2,
+            track.h - SEGMENT_SPACING * 2.0,
+        )
+    };
+    let active_idx = choices.iter().position(|(c, _, _)| *c == current);
+    controls::segment_track(
+        frame,
+        p,
+        track,
+        p.group_bg,
+        active_idx.map(seg_at),
+        clip,
+    );
+    for (i, (choice, text, _)) in choices.into_iter().enumerate() {
+        let seg = seg_at(i);
+        let selected = current == choice;
+        let hovered = app.settings.hover == Some(Hit::TerminalBackend(choice));
+        if hovered && !selected {
+            frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
+        }
+        let color = if selected || hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+        let tx = (seg.x + (seg.w - tw) / 2.0).round();
+        ui_text_small(frame, app, tx, seg, text, color, clip);
+        let hit = seg.intersect(clip);
+        if hit.h > 0.0 && hit.w > 0.0 {
+            app.settings.hits.push((hit, Hit::TerminalBackend(choice)));
         }
     }
 }
@@ -1673,7 +1772,7 @@ fn draw_search_results(
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let q = app.settings.search.text().trim().to_lowercase();
-    let all: [(Page, &str, &str, SettingKey); 21] = [
+    let all: [(Page, &str, &str, SettingKey); 23] = [
         (Page::Appearance, "模式", "appearance theme dark light auto 外观 浅色 深色 跟随系统", SettingKey::ThemeMode),
         (Page::Appearance, "缩放", "zoom scale 界面 缩放 比例", SettingKey::Zoom),
         (Page::Appearance, "字体", "ui font family appearance 界面 字体 后备", SettingKey::UiFont),
@@ -1695,6 +1794,8 @@ fn draw_search_results(
         (Page::Terminal, "Shell 集成", "shell integration block 命令块 目录", SettingKey::ShellIntegration),
         (Page::Terminal, "Tinc 提示符", "prompt 内置 提示符", SettingKey::Prompt),
         (Page::Terminal, "关闭前确认", "confirm close 关闭 确认", SettingKey::ConfirmClose),
+        (Page::Terminal, "终端后端", "backend herdr core hc pty 后端 保活 远程", SettingKey::TerminalBackend),
+        (Page::Terminal, "在 Herdr App 中显示", "herdr space app sync 同步 显示", SettingKey::HcShowInHerdr),
     ];
     let matches = |label: &str, kw: &str, key: SettingKey| -> bool {
         label.to_lowercase().contains(&q)

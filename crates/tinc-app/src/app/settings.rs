@@ -11,6 +11,7 @@ use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeCh
 #[cfg(target_os = "macos")]
 use winc_i18n::t;
 
+use crate::app::hc::{HcConfig, TerminalBackend};
 use crate::app::terminal::ShellChoice;
 #[cfg(target_os = "macos")]
 use crate::app::terminal::command_words;
@@ -145,6 +146,10 @@ pub(crate) enum SettingKey {
     Prompt,
     /// 关闭忙碌终端前确认。
     ConfirmClose,
+    /// 终端后端（内置 PTY 或 herdr-core）。
+    TerminalBackend,
+    /// 是否将 herdr-core 终端同步显示在 Herdr App 中。
+    HcShowInHerdr,
 }
 
 /// 设置浮层内可点击部件。
@@ -200,6 +205,10 @@ pub(crate) enum Hit {
     Prompt,
     /// 关闭忙碌终端确认开关。
     ConfirmClose,
+    /// 切换终端后端（内置 PTY 或 herdr-core）。
+    TerminalBackend(TerminalBackend),
+    /// 切换是否在 Herdr App 中显示。
+    HcShowInHerdr,
     /// 将某项设置恢复默认。
     Reset(SettingKey),
     /// 切换是否将 Tinc 设为 macOS 默认终端。
@@ -221,6 +230,8 @@ pub(crate) enum HitEffect {
     None,
     /// 配置已修改，需要保存并广播。
     ConfigChanged,
+    /// `herdr-core` 独立配置已修改，需要写回 `hc.json`。
+    HcConfigChanged,
     /// 点击了左侧搜索框，需要将焦点切到 `Focus::SettingsSearch`。
     FocusSearch,
     /// 点击了「界面字体」选择框，需要弹出原生字体菜单。
@@ -369,7 +380,7 @@ impl SettingsUi {
 }
 
 /// 判断某项设置是否偏离默认值（用于显示「恢复默认」链接）。
-pub(crate) fn is_changed(config: &Config, key: SettingKey) -> bool {
+pub(crate) fn is_changed(config: &Config, hc: &HcConfig, key: SettingKey) -> bool {
     match key {
         SettingKey::ThemeMode => config.theme.is_some_and(|v| v != ThemeChoice::Auto),
         SettingKey::Zoom => config.ui_zoom.is_some_and(|v| v != 100),
@@ -414,6 +425,8 @@ pub(crate) fn is_changed(config: &Config, key: SettingKey) -> bool {
         SettingKey::ShellIntegration => config.terminal_shell_integration == Some(false),
         SettingKey::Prompt => config.terminal_prompt == Some(false),
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
+        SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
+        SettingKey::HcShowInHerdr => !hc.show_in_herdr,
     }
 }
 
@@ -437,6 +450,7 @@ pub(crate) fn apply_hit(
     ui: &mut SettingsUi,
     hit: Hit,
     config: &mut Config,
+    hc: &mut HcConfig,
     themes: &Themes,
 ) -> HitEffect {
     match hit {
@@ -588,6 +602,14 @@ pub(crate) fn apply_hit(
             config.terminal_confirm_close = Some(!on);
             HitEffect::ConfigChanged
         }
+        Hit::TerminalBackend(choice) => {
+            hc.backend = choice;
+            HitEffect::HcConfigChanged
+        }
+        Hit::HcShowInHerdr => {
+            hc.show_in_herdr = !hc.show_in_herdr;
+            HitEffect::HcConfigChanged
+        }
         Hit::Reset(key) => {
             match key {
                 SettingKey::ThemeMode => config.theme = None,
@@ -611,6 +633,14 @@ pub(crate) fn apply_hit(
                 SettingKey::ShellIntegration => config.terminal_shell_integration = None,
                 SettingKey::Prompt => config.terminal_prompt = None,
                 SettingKey::ConfirmClose => config.terminal_confirm_close = None,
+                SettingKey::TerminalBackend => {
+                    hc.backend = TerminalBackend::Local;
+                    return HitEffect::HcConfigChanged;
+                }
+                SettingKey::HcShowInHerdr => {
+                    hc.show_in_herdr = true;
+                    return HitEffect::HcConfigChanged;
+                }
             }
             HitEffect::ConfigChanged
         }
