@@ -27,7 +27,6 @@ pub(in crate::view) mod fields;
 pub(in crate::view) use fields::draw_bar_field;
 
 pub(in crate::view) mod confirm;
-pub(in crate::view) mod preview;
 pub(in crate::view) mod settings;
 pub(in crate::view) mod terminal;
 
@@ -145,9 +144,6 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     terminal::draw(app, frame);
     if app.settings.open {
         settings::draw(app, frame);
-    }
-    if app.preview.is_some() {
-        preview::draw(app, frame);
     }
     if app.confirm.is_some() {
         confirm::draw(app, frame);

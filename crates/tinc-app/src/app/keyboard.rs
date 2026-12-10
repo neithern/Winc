@@ -304,10 +304,6 @@ impl TincApp {
             }
             return;
         }
-        if self.preview.is_some() {
-            self.on_key_preview(event, cmd);
-            return;
-        }
         if cmd && key_base_char(event, m) == Some(',') {
             if self.settings.open {
                 self.close_settings();
@@ -591,80 +587,6 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 打开高清图片预览浮层（可预览单张或多张本地图片）。
-    pub fn open_preview(&mut self, paths: Vec<PathBuf>, title: Option<String>) {
-        if paths.is_empty() {
-            return;
-        }
-        self.dismiss_tooltip();
-        self.finish_rename(true);
-        self.preview = Some(preview::PreviewUi::new(paths, title));
-        if let Some(window) = &self.window {
-            window.focus_window();
-        }
-        self.update_cursor_icon();
-        self.request_redraw();
-    }
-
-    /// 关闭高清图片预览浮层。
-    pub fn close_preview(&mut self) {
-        if self.preview.take().is_some() {
-            self.update_cursor_icon();
-            self.request_redraw();
-        }
-    }
-
-    pub(super) fn on_key_preview(&mut self, event: &KeyEvent, cmd: bool) {
-        if cmd && key_base_char(event, self.modifiers) == Some('c') {
-            if let Some(preview) = &mut self.preview {
-                preview.copy_to_clipboard();
-                self.request_redraw();
-            }
-            return;
-        }
-        match &event.logical_key {
-            Key::Named(NamedKey::Escape | NamedKey::Space) => {
-                self.close_preview();
-            }
-            Key::Named(NamedKey::ArrowLeft) => {
-                if let Some(preview) = &mut self.preview {
-                    preview.step(-1);
-                    self.request_redraw();
-                }
-            }
-            Key::Named(NamedKey::ArrowRight) => {
-                if let Some(preview) = &mut self.preview {
-                    preview.step(1);
-                    self.request_redraw();
-                }
-            }
-            _ => {
-                if let Some(c) = key_base_char(event, self.modifiers) {
-                    match c {
-                        '=' | '+' => {
-                            if let Some(preview) = &mut self.preview {
-                                preview.zoom_by(1.25);
-                                self.request_redraw();
-                            }
-                        }
-                        '-' => {
-                            if let Some(preview) = &mut self.preview {
-                                preview.zoom_by(0.8);
-                                self.request_redraw();
-                            }
-                        }
-                        '0' => {
-                            if let Some(preview) = &mut self.preview {
-                                preview.reset_view();
-                                self.request_redraw();
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-    }
 
     pub(super) fn on_key_rename(&mut self, event: &KeyEvent, cmd: bool) {
         match &event.logical_key {

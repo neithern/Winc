@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{Encode, class, ffi, msg_send, sel};
-use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_foundation::{CGPoint, CGRect};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -1043,6 +1043,25 @@ pub fn reduce_motion() -> bool {
     }
 }
 
+/// 查询本地路径在 macOS 上的默认关联应用 Bundle ID（如 `com.deeix.winc`）。
+pub fn default_app_bundle_id(path: &Path) -> Option<String> {
+    let ns_path = ns_string(&path.to_string_lossy())?;
+    // SAFETY: `NSURL`、`NSWorkspace` 与 `NSBundle` 均为 Foundation / AppKit 公开 API；
+    // 所有返回指针均判空后再拷贝为 Rust `String`。
+    unsafe {
+        let file_url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*ns_path];
+        let file_url = file_url.as_ref()?;
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let workspace = workspace.as_ref()?;
+        let app_url: *mut AnyObject = msg_send![workspace, URLForApplicationToOpenURL: file_url];
+        let app_url = app_url.as_ref()?;
+        let bundle: *mut AnyObject = msg_send![class!(NSBundle), bundleWithURL: app_url];
+        let bundle = bundle.as_ref()?;
+        let id: *mut AnyObject = msg_send![bundle, bundleIdentifier];
+        files::rust_string(id.as_ref()?)
+    }
+}
+
 /// 窗口模式下将红绿灯按钮垂直居中放入高 `bar_height`（逻辑像素）的顶栏中，返回最后一个按钮右边缘
 /// 距窗口左边缘的距离（逻辑像素）；全屏模式下跳过调整并返回 `Some(0.0)`。
 pub fn place_traffic_lights(
@@ -1204,165 +1223,4 @@ pub fn hook_text_input(
     );
 }
 
-#[link(name = "ImageIO", kind = "framework")]
-unsafe extern "C" {
-    fn CGImageSourceCreateWithURL(
-        url: *const AnyObject,
-        options: *const AnyObject,
-    ) -> *mut AnyObject;
-    fn CGImageSourceCreateImageAtIndex(
-        isrc: *const AnyObject,
-        index: usize,
-        options: *const AnyObject,
-    ) -> *mut AnyObject;
-}
 
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    fn CGImageGetWidth(image: *const AnyObject) -> usize;
-    fn CGImageGetHeight(image: *const AnyObject) -> usize;
-    fn CGImageRelease(image: *const AnyObject);
-    fn CGColorSpaceCreateDeviceRGB() -> *mut AnyObject;
-    fn CGColorSpaceRelease(space: *const AnyObject);
-    fn CGBitmapContextCreate(
-        data: *mut u8,
-        width: usize,
-        height: usize,
-        bits_per_component: usize,
-        bytes_per_row: usize,
-        space: *const AnyObject,
-        bitmap_info: u32,
-    ) -> *mut AnyObject;
-    fn CGContextSetInterpolationQuality(ctx: *mut AnyObject, quality: i32);
-    fn CGContextDrawImage(ctx: *mut AnyObject, rect: CGRect, image: *const AnyObject);
-    fn CGContextRelease(ctx: *mut AnyObject);
-}
-
-/// 使用 macOS 原生 `ImageIO` + `CoreGraphics` 解码本地图片（PNG/JPEG/WebP/HEIC/GIF/TIFF 等）
-/// 并高质量缩放到 `(max_w, max_h)` 边界内，返回直通 RGBA8 像素数据。
-///
-/// 当 `max_w == 0 || max_h == 0` 时按原始分辨率解码（上限 4096 像素）。
-pub fn decode_image_rgba(
-    path: &Path,
-    max_w: u32,
-    max_h: u32,
-) -> Result<crate::app::preview::DecodedImage, String> {
-    const MAX_DIM: u32 = 4096;
-    // kCGImageAlphaPremultipliedLast (1) | kCGBitmapByteOrder32Big (4 << 12) => RGBA8 字节序。
-    const BITMAP_INFO_RGBA: u32 = 1 | (4 << 12);
-    const INTERPOLATION_HIGH: i32 = 3;
-
-    let path_str = path.to_string_lossy();
-    let ns_path = ns_string(&path_str).ok_or_else(|| "图片路径包含非法字符".to_owned())?;
-
-    // SAFETY: 全部使用 macOS Foundation / ImageIO / CoreGraphics 公开 C/ObjC API，
-    // 每个 Create 返回的 CF/CG 对象均在作用域结束前成对 Release。
-    unsafe {
-        let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*ns_path];
-        if url.is_null() {
-            return Err("无法构造图片文件 URL".to_owned());
-        }
-        let source = CGImageSourceCreateWithURL(url.cast_const(), std::ptr::null());
-        if source.is_null() {
-            return Err("无法打开图片文件".to_owned());
-        }
-        let cg_img = CGImageSourceCreateImageAtIndex(source.cast_const(), 0, std::ptr::null());
-        CFRelease(source.cast_const());
-        if cg_img.is_null() {
-            return Err("不支持的图片格式或文件已损坏".to_owned());
-        }
-
-        let orig_w = CGImageGetWidth(cg_img.cast_const()) as u32;
-        let orig_h = CGImageGetHeight(cg_img.cast_const()) as u32;
-        if orig_w == 0 || orig_h == 0 {
-            CGImageRelease(cg_img.cast_const());
-            return Err("图片尺寸无效".to_owned());
-        }
-
-        let (bound_w, bound_h) = if max_w == 0 || max_h == 0 {
-            (orig_w.min(MAX_DIM), orig_h.min(MAX_DIM))
-        } else {
-            (max_w.min(MAX_DIM), max_h.min(MAX_DIM))
-        };
-        let scale = (f64::from(bound_w) / f64::from(orig_w))
-            .min(f64::from(bound_h) / f64::from(orig_h));
-        let dst_w = ((f64::from(orig_w) * scale).round() as u32).clamp(1, MAX_DIM);
-        let dst_h = ((f64::from(orig_h) * scale).round() as u32).clamp(1, MAX_DIM);
-
-        let bytes_per_row = (dst_w as usize) * 4;
-        let mut rgba = vec![0u8; bytes_per_row * (dst_h as usize)];
-        let color_space = CGColorSpaceCreateDeviceRGB();
-        if color_space.is_null() {
-            CGImageRelease(cg_img.cast_const());
-            return Err("无法创建 RGB 色彩空间".to_owned());
-        }
-        let ctx = CGBitmapContextCreate(
-            rgba.as_mut_ptr(),
-            dst_w as usize,
-            dst_h as usize,
-            8,
-            bytes_per_row,
-            color_space.cast_const(),
-            BITMAP_INFO_RGBA,
-        );
-        CGColorSpaceRelease(color_space.cast_const());
-        if ctx.is_null() {
-            CGImageRelease(cg_img.cast_const());
-            return Err("无法创建位图渲染上下文".to_owned());
-        }
-        CGContextSetInterpolationQuality(ctx, INTERPOLATION_HIGH);
-        let rect = CGRect::new(
-            CGPoint::new(0.0, 0.0),
-            CGSize::new(f64::from(dst_w), f64::from(dst_h)),
-        );
-        CGContextDrawImage(ctx, rect, cg_img.cast_const());
-        CGContextRelease(ctx);
-        CGImageRelease(cg_img.cast_const());
-
-        // CoreGraphics 输出预乘 RGBA8，转换为直通 RGBA8 供 `cpui-render` `frame.pixels` 正确混合透明通道。
-        for px in rgba.chunks_exact_mut(4) {
-            let a = px[3];
-            if a > 0 && a < 255 {
-                let a_u32 = u32::from(a);
-                px[0] = ((u32::from(px[0]) * 255 + a_u32 / 2) / a_u32).min(255) as u8;
-                px[1] = ((u32::from(px[1]) * 255 + a_u32 / 2) / a_u32).min(255) as u8;
-                px[2] = ((u32::from(px[2]) * 255 + a_u32 / 2) / a_u32).min(255) as u8;
-            }
-        }
-
-        Ok(crate::app::preview::DecodedImage {
-            width: dst_w,
-            height: dst_h,
-            orig_width: orig_w,
-            orig_height: orig_h,
-            rgba,
-        })
-    }
-}
-
-/// 使用 macOS 原生 `NSPasteboard` + `NSImage` 将本地图片复制到系统剪贴板（零额外依赖）。
-pub fn copy_image_to_clipboard(path: &Path) -> bool {
-    let path_str = path.to_string_lossy();
-    let Some(ns_path) = ns_string(&path_str) else {
-        return false;
-    };
-    // SAFETY: 主线程调用 AppKit `NSImage` 与 `NSPasteboard` 公开 API。
-    unsafe {
-        let alloc: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSImage), alloc];
-        let image: Option<Retained<AnyObject>> = msg_send![alloc, initWithContentsOfFile: &*ns_path];
-        let Some(image) = image else {
-            return false;
-        };
-        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
-        let Some(pb) = pb.as_ref() else {
-            return false;
-        };
-        let _: isize = msg_send![pb, clearContents];
-        let objects: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*image];
-        if objects.is_null() {
-            return false;
-        }
-        let ok: Bool = msg_send![pb, writeObjects: objects];
-        ok.as_bool()
-    }
-}
