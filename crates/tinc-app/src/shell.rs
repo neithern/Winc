@@ -203,6 +203,7 @@ impl TincShell {
             .with_title("Tinc")
             .with_inner_size(LogicalSize::new(width, height))
             .with_min_inner_size(LogicalSize::new(MIN_WIDTH, MIN_HEIGHT))
+            .with_visible(false)
             .with_maximized(maximized && cfg!(not(windows)));
         if let Some(pos) = position {
             attrs = attrs.with_position(pos);
