@@ -644,7 +644,12 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         | MenuCommand::DefaultShellSystem
         | MenuCommand::DefaultShell(_)
         | MenuCommand::StartFolderDefault
-        | MenuCommand::StartFolderChoose => ("", 0),
+        | MenuCommand::StartFolderChoose
+        | MenuCommand::AttachHcMenu
+        | MenuCommand::AttachHcTerminal(_)
+        | MenuCommand::CopyHcAddress(_)
+        | MenuCommand::RemoteHcMachinesMenu
+        | MenuCommand::NewHcTabOnMachine(_) => ("", 0),
     }
 }
 
@@ -691,6 +696,15 @@ unsafe fn build_main_menu() {
             add_cmd_item(&menu, "新建标签", MenuCommand::NewTab, "t", MOD_COMMAND, delegate);
             add_cmd_item(&menu, "新建窗口", MenuCommand::NewWindow, "n", MOD_COMMAND, delegate);
             add_cmd_item(&menu, "向右拆分终端", MenuCommand::SplitRight, "d", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, "附加到 herdr-core 终端…", MenuCommand::AttachHcMenu, "", 0, delegate);
+            add_cmd_item(
+                &menu,
+                "在远程 herdr-core 机器新建终端…",
+                MenuCommand::RemoteHcMachinesMenu,
+                "",
+                0,
+                delegate,
+            );
             add_separator(&menu);
             add_cmd_item(&menu, "关闭窗格", MenuCommand::ClosePane, "w", MOD_COMMAND, delegate);
             add_cmd_item(
