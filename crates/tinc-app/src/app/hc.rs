@@ -310,6 +310,11 @@ pub(crate) enum HcEvent {
         /// 远程机器列表或错误描述。
         result: Result<Vec<HcMachine>, String>,
     },
+    /// 后台安装或更新 `herdr-core` 完成。
+    Installed {
+        /// 成功时为安装目录（如 `~/.local/bin`），失败时为错误描述。
+        result: Result<String, String>,
+    },
 }
 
 /// 构造 `hc attach` 启动参数。
@@ -361,6 +366,80 @@ pub(crate) fn resolve_hc_bin(cfg: &HcConfig) -> Option<String> {
 /// 返回当前环境下是否能找到可用的 `hc` 可执行文件。
 pub(crate) fn is_available(cfg: &HcConfig) -> bool {
     resolve_hc_bin(cfg).is_some()
+}
+
+/// `herdr-core` 官方安装脚本地址（与 Mayoi `hcinstall.go` 保持一致）。
+pub(crate) const HC_INSTALLER_URL: &str = "https://releases.herdr.dev/core/install.sh";
+
+/// 当前平台是否支持通过官方脚本安装 `herdr-core`（macOS / Linux）。
+pub(crate) fn can_install() -> bool {
+    cfg!(any(target_os = "macos", target_os = "linux"))
+}
+
+/// 返回官方安装脚本默认写入的本地目录（`~/.local/bin`）。
+pub(crate) fn hc_local_bin() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    if home.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(home).join(".local").join("bin"))
+}
+
+/// 将路径中的 `$HOME` 前缀缩短为 `~`，便于在设置行内展示。
+pub(crate) fn shorten_home(path: &str) -> String {
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        if path == home {
+            return "~".to_owned();
+        }
+        if let Some(rest) = path.strip_prefix(&home)
+            && rest.starts_with('/')
+        {
+            return format!("~{rest}");
+        }
+    }
+    path.to_owned()
+}
+
+/// 在后台线程执行 `herdr-core` 官方安装脚本（先完整下载再执行，并校验发布哈希），完成后通知主线程。
+pub(crate) fn spawn_install(tx: Sender<HcEvent>, wake: Arc<dyn Fn() + Send + Sync>) {
+    let _ = std::thread::Builder::new()
+        .name("tinc-hc-install".to_owned())
+        .spawn(move || {
+            let result = run_install();
+            let _ = tx.send(HcEvent::Installed { result });
+            wake();
+        });
+}
+
+fn run_install() -> Result<String, String> {
+    let Some(install_dir) = hc_local_bin() else {
+        return Err("无法确定用户主目录（HOME）".to_owned());
+    };
+    // 与 Mayoi 一致：先通过 curl 完整下载脚本，失败时直接报错而不把空内容传给 sh。
+    const SCRIPT: &str = r#"s=$(curl -fsSL "$1") || { echo "hc: cannot download $1" >&2; exit 1; }; printf '%s\n' "$s" | sh"#;
+    let output = Command::new("/bin/sh")
+        .args(["-c", SCRIPT, "sh", HC_INSTALLER_URL])
+        .env("HC_INSTALL_DIR", &install_dir)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        return Ok(shorten_home(&install_dir.to_string_lossy()));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let last_line = stderr
+        .lines()
+        .rev()
+        .chain(stdout.lines().rev())
+        .map(str::trim)
+        .find(|line| !line.is_empty());
+    if let Some(line) = last_line {
+        Err(line.strip_prefix("hc: ").unwrap_or(line).to_owned())
+    } else {
+        Err(format!("安装脚本退出异常（{}）", output.status))
+    }
 }
 
 /// 在后台线程执行 `hc run --bg` 创建托管终端（本地或指定远程机器），完成后通过 `tx` 通知主线程并唤醒事件循环。
