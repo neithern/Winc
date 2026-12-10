@@ -22,6 +22,10 @@ pub(crate) struct SavedPane {
     pub cwd: String,
     /// 在拆分标签中的宽度份额。
     pub share: f32,
+    /// 绑定的 `herdr-core` 终端地址（内置本地后端时为 `None`）。
+    pub hc: Option<String>,
+    /// 是否为外部附加（关闭窗格时不 kill 原进程）。
+    pub hc_attached: bool,
 }
 
 /// 单个标签的持久化信息。
@@ -101,7 +105,22 @@ impl TincState {
                             .get("share")
                             .and_then(Json::as_number)
                             .map_or(1.0, |s| (s as f32).clamp(0.1, 100.0));
-                        panes.push(SavedPane { cwd, share });
+                        let hc = p_obj
+                            .get("hc")
+                            .and_then(Json::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let hc_attached = p_obj
+                            .get("hcAttached")
+                            .and_then(Json::as_bool)
+                            .unwrap_or(false);
+                        panes.push(SavedPane {
+                            cwd,
+                            share,
+                            hc,
+                            hc_attached,
+                        });
                     }
                 }
                 if !panes.is_empty() {
@@ -150,8 +169,15 @@ impl TincState {
             out.push_str("      \"panes\": [\n");
             for (pi, pane) in tab.panes.iter().enumerate() {
                 let comma = if pi + 1 < tab.panes.len() { "," } else { "" };
+                let mut extra = String::new();
+                if let Some(addr) = &pane.hc {
+                    extra.push_str(&format!(", \"hc\": {}", json_string(addr)));
+                    if pane.hc_attached {
+                        extra.push_str(", \"hcAttached\": true");
+                    }
+                }
                 out.push_str(&format!(
-                    "        {{ \"cwd\": {}, \"share\": {:.3} }}{comma}\n",
+                    "        {{ \"cwd\": {}, \"share\": {:.3}{extra} }}{comma}\n",
                     json_string(&pane.cwd),
                     pane.share
                 ));

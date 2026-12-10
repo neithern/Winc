@@ -292,13 +292,21 @@ fn draw_terminal_tab(
     };
     draw_tab_label(app, frame, rect, clip, tab.label(), color);
 
-    // 左上角 5×5 状态点（与 Winc `group_mark` 一致）。
-    if let Some(dot) = tab.group_mark().map(|mark| mark_color(p, mark)) {
+    // 左上角 5×5 状态点（优先显示 OSC/命令状态，其次显示 herdr-core 托管状态）。
+    let hc_badge = app.tab_hc_badge(tab);
+    let top_dot = tab.group_mark().map(|mark| mark_color(p, mark)).or_else(|| {
+        hc_badge.map(|badge| match badge {
+            crate::app::hc::HcBadge::Lost => p.warning,
+            crate::app::hc::HcBadge::Starting => p.text_dim,
+            crate::app::hc::HcBadge::Kept | crate::app::hc::HcBadge::Attached => p.accent,
+        })
+    });
+    if let Some(dot) = top_dot {
         let at = Rect::new(rect.x + 3.0, rect.y + 3.0, 5.0, 5.0);
         frame.rect_clipped(at, 2.5, dot, clip);
     }
 
-    // 底部 2px OSC 7501 进度条。
+    // 底部 2px 进度条（优先显示 OSC 7501 进度，其次显示 herdr-core 异常/连接/附加指示）。
     if let Some(status) = group_status(tab)
         && let Some(pct) = status.progress
     {
@@ -310,6 +318,20 @@ fn draw_terminal_tab(
                 StatusState::Error => p.error,
                 _ => p.accent,
             };
+            let bar = Rect::new(rect.x + 4.0, rect.bottom() - 2.0, bar_w, 2.0);
+            frame.rect_clipped(bar, 1.0, bar_color, clip);
+        }
+    } else if let Some(badge) = hc_badge {
+        let full_w = (rect.w - 8.0).max(0.0);
+        let indicator = match badge {
+            crate::app::hc::HcBadge::Lost => Some((full_w, p.warning)),
+            crate::app::hc::HcBadge::Starting => Some((full_w * 0.5, p.text_dim)),
+            crate::app::hc::HcBadge::Attached => Some((full_w.min(18.0), p.accent)),
+            crate::app::hc::HcBadge::Kept => None,
+        };
+        if let Some((bar_w, bar_color)) = indicator
+            && bar_w > 0.5
+        {
             let bar = Rect::new(rect.x + 4.0, rect.bottom() - 2.0, bar_w, 2.0);
             frame.rect_clipped(bar, 1.0, bar_color, clip);
         }
