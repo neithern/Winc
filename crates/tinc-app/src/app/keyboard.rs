@@ -308,7 +308,7 @@ impl TincApp {
             self.on_key_preview(event, cmd);
             return;
         }
-        if cmd && matches!(event.key_without_modifiers(), Key::Character(c) if c.as_str() == ",") {
+        if cmd && key_base_char(event, m) == Some(',') {
             if self.settings.open {
                 self.close_settings();
             } else {
@@ -380,7 +380,7 @@ impl TincApp {
         }
 
         if cmd {
-            match event.key_without_modifiers() {
+            match &event.logical_key {
                 Key::Named(NamedKey::ArrowUp) => {
                     self.jump_block(true);
                     return;
@@ -389,110 +389,112 @@ impl TincApp {
                     self.jump_block(false);
                     return;
                 }
-                Key::Character(c) => match c.to_ascii_lowercase().as_str() {
-                    "n" => {
-                        (self.open_window)();
-                        return;
-                    }
-                    "t" => {
-                        self.new_tab(Vec::new());
-                        return;
-                    }
-                    "w" if m.shift_key() => {
-                        self.request_close_window();
-                        return;
-                    }
-                    "w" => {
-                        self.close_active_pane();
-                        return;
-                    }
-                    "d" => {
-                        self.split_active_tab();
-                        return;
-                    }
-                    "f" => {
-                        self.open_find();
-                        return;
-                    }
-                    "a" => {
-                        if let Some(tab) = self.tabs.get_mut(self.active) {
-                            tab.select_all();
-                            self.request_redraw();
+                _ => {
+                    if let Some(ch) = key_base_char(event, m) {
+                        match ch {
+                            'n' => {
+                                (self.open_window)();
+                                return;
+                            }
+                            't' => {
+                                self.new_tab(Vec::new());
+                                return;
+                            }
+                            'w' if m.shift_key() => {
+                                self.request_close_window();
+                                return;
+                            }
+                            'w' => {
+                                self.close_active_pane();
+                                return;
+                            }
+                            'd' => {
+                                self.split_active_tab();
+                                return;
+                            }
+                            'f' => {
+                                self.open_find();
+                                return;
+                            }
+                            'a' => {
+                                if let Some(tab) = self.tabs.get_mut(self.active) {
+                                    tab.select_all();
+                                    self.request_redraw();
+                                }
+                                return;
+                            }
+                            'v' => {
+                                self.paste_clipboard();
+                                return;
+                            }
+                            'c' => {
+                                self.copy_selection();
+                                return;
+                            }
+                            'k' => {
+                                if let (Some(client), Some(tab)) =
+                                    (&self.client, self.tabs.get(self.active))
+                                {
+                                    client.send(&ToHelper::Clear { tab: tab.id });
+                                }
+                                return;
+                            }
+                            '=' | '+' => {
+                                self.step_zoom(Some(true));
+                                return;
+                            }
+                            '-' => {
+                                self.step_zoom(Some(false));
+                                return;
+                            }
+                            '0' => {
+                                self.step_zoom(None);
+                                return;
+                            }
+                            '1'..='9' if !m.alt_key() => {
+                                let digit = (ch as u8 - b'0') as usize;
+                                if !self.tabs.is_empty() {
+                                    let idx = if digit == 9 && self.tabs.len() >= 9 {
+                                        self.tabs.len() - 1
+                                    } else {
+                                        digit - 1
+                                    };
+                                    self.activate_tab(idx);
+                                }
+                                return;
+                            }
+                            '[' if m.alt_key() => {
+                                self.fold_active_block(true);
+                                return;
+                            }
+                            ']' if m.alt_key() => {
+                                self.fold_active_block(false);
+                                return;
+                            }
+                            '[' if m.shift_key() => {
+                                self.cycle_tab(false);
+                                return;
+                            }
+                            ']' if m.shift_key() => {
+                                self.cycle_tab(true);
+                                return;
+                            }
+                            '.' if m.shift_key() => {
+                                let _ = self.jump_next_attention();
+                                return;
+                            }
+                            '[' => {
+                                self.cycle_pane(false);
+                                return;
+                            }
+                            ']' => {
+                                self.cycle_pane(true);
+                                return;
+                            }
+                            _ => {}
                         }
-                        return;
                     }
-                    "v" => {
-                        self.paste_clipboard();
-                        return;
-                    }
-                    "c" => {
-                        self.copy_selection();
-                        return;
-                    }
-                    "k" => {
-                        if let (Some(client), Some(tab)) =
-                            (&self.client, self.tabs.get(self.active))
-                        {
-                            client.send(&ToHelper::Clear { tab: tab.id });
-                        }
-                        return;
-                    }
-                    "=" | "+" => {
-                        self.step_zoom(Some(true));
-                        return;
-                    }
-                    "-" => {
-                        self.step_zoom(Some(false));
-                        return;
-                    }
-                    "0" => {
-                        self.step_zoom(None);
-                        return;
-                    }
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" if !m.alt_key() => {
-                        if let Ok(digit) = c.parse::<usize>()
-                            && !self.tabs.is_empty()
-                        {
-                            let idx = if digit == 9 && self.tabs.len() >= 9 {
-                                self.tabs.len() - 1
-                            } else {
-                                digit - 1
-                            };
-                            self.activate_tab(idx);
-                        }
-                        return;
-                    }
-                    "[" if m.alt_key() => {
-                        self.fold_active_block(true);
-                        return;
-                    }
-                    "]" if m.alt_key() => {
-                        self.fold_active_block(false);
-                        return;
-                    }
-                    "[" if m.shift_key() => {
-                        self.cycle_tab(false);
-                        return;
-                    }
-                    "]" if m.shift_key() => {
-                        self.cycle_tab(true);
-                        return;
-                    }
-                    "." if m.shift_key() => {
-                        let _ = self.jump_next_attention();
-                        return;
-                    }
-                    "[" => {
-                        self.cycle_pane(false);
-                        return;
-                    }
-                    "]" => {
-                        self.cycle_pane(true);
-                        return;
-                    }
-                    _ => {}
-                },
-                _ => {}
+                }
             }
         }
 
@@ -504,7 +506,7 @@ impl TincApp {
             && !m.super_key()
             && !m.alt_key()
             && !m.shift_key()
-            && matches!(&event.logical_key, Key::Character(c) if c.as_str() == "\\")
+            && key_base_char(event, m) == Some('\\')
             && let Some(hp) = self.hc_panes.get(&tab.id)
             && !hp.addr.is_empty()
         {
@@ -524,9 +526,7 @@ impl TincApp {
     pub(super) fn close_settings(&mut self) {
         self.settings.close();
         self.ime.field_preedit.clear();
-        if self.focus == Focus::SettingsSearch {
-            self.focus = Focus::Terminal;
-        }
+        self.settle_focus();
     }
 
     /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口；权限不足时自动弹出 macOS 系统授权对话框。
@@ -615,7 +615,7 @@ impl TincApp {
     }
 
     pub(super) fn on_key_preview(&mut self, event: &KeyEvent, cmd: bool) {
-        if cmd && matches!(event.key_without_modifiers(), Key::Character(c) if c.eq_ignore_ascii_case("c")) {
+        if cmd && key_base_char(event, self.modifiers) == Some('c') {
             if let Some(preview) = &mut self.preview {
                 preview.copy_to_clipboard();
                 self.request_redraw();
@@ -639,21 +639,21 @@ impl TincApp {
                 }
             }
             _ => {
-                if let Key::Character(c) = event.key_without_modifiers() {
-                    match c.as_str() {
-                        "=" | "+" => {
+                if let Some(c) = key_base_char(event, self.modifiers) {
+                    match c {
+                        '=' | '+' => {
                             if let Some(preview) = &mut self.preview {
                                 preview.zoom_by(1.25);
                                 self.request_redraw();
                             }
                         }
-                        "-" => {
+                        '-' => {
                             if let Some(preview) = &mut self.preview {
                                 preview.zoom_by(0.8);
                                 self.request_redraw();
                             }
                         }
-                        "0" => {
+                        '0' => {
                             if let Some(preview) = &mut self.preview {
                                 preview.reset_view();
                                 self.request_redraw();
@@ -812,13 +812,13 @@ fn handle_field_key(
     cmd: bool,
     clip: Option<&mut arboard::Clipboard>,
 ) {
-    if cmd && let Key::Character(c) = event.key_without_modifiers() {
-        match c.to_ascii_lowercase().as_str() {
-            "a" => {
+    if cmd && let Some(c) = key_base_char(event, m) {
+        match c {
+            'a' => {
                 field.select_all();
                 return;
             }
-            "c" => {
+            'c' => {
                 if let Some(cb) = clip
                     && !field.selected_text().is_empty()
                 {
@@ -826,17 +826,17 @@ fn handle_field_key(
                 }
                 return;
             }
-            "v" => {
+            'v' => {
                 if let Some(text) = clip.and_then(|cb| cb.get_text().ok()) {
                     field.insert(&text);
                 }
                 return;
             }
-            "z" if m.shift_key() => {
+            'z' if m.shift_key() => {
                 field.redo();
                 return;
             }
-            "z" => {
+            'z' => {
                 field.undo();
                 return;
             }
@@ -912,6 +912,15 @@ fn encode_key(
         }
     }
     let key = match &event.logical_key {
+        Key::Named(NamedKey::Process) if mods.ctrl || mods.alt => {
+            let c = key_base_char(event, m)?;
+            let c = if mods.shift && keyboard == 0 {
+                shifted(c)
+            } else {
+                c
+            };
+            TermKey::Char(c)
+        }
         Key::Named(named) => match named {
             NamedKey::Enter => TermKey::Enter,
             NamedKey::Tab => TermKey::Tab,
@@ -944,10 +953,7 @@ fn encode_key(
             _ => return None,
         },
         _ if mods.ctrl || mods.alt => {
-            let Key::Character(base) = event.key_without_modifiers() else {
-                return None;
-            };
-            let c = base.chars().next()?;
+            let c = key_base_char(event, m)?;
             let c = if mods.shift && keyboard == 0 {
                 shifted(c)
             } else {
@@ -967,6 +973,91 @@ fn encode_key(
     };
     let mut bytes = Vec::new();
     input::encode(key, mods, modes, keyboard, &mut bytes).then_some(bytes)
+}
+
+/// 提取快捷键/控制键的基准 ASCII 字符；非拉丁布局或输入法拦截（`NamedKey::Process`）时回退物理键位（对齐 Winc `c570efdf`）。
+fn key_base_char(event: &KeyEvent, m: ModifiersState) -> Option<char> {
+    if let Some(ch) = latin_char(&event.key_without_modifiers()) {
+        return Some(ch);
+    }
+    let alt_gr = cfg!(windows) && m.control_key() && m.alt_key();
+    if matches!(event.logical_key, Key::Named(NamedKey::Process)) {
+        let ime_shortcut = m.control_key()
+            || m.super_key()
+            || (cfg!(not(target_os = "macos")) && m.alt_key() && !alt_gr);
+        if !ime_shortcut {
+            return None;
+        }
+        return us_char(&event.physical_key);
+    }
+    if (m.control_key() || m.alt_key() || m.super_key()) && !alt_gr {
+        return us_char(&event.physical_key);
+    }
+    None
+}
+
+fn latin_char(key: &Key) -> Option<char> {
+    let Key::Character(c) = key else {
+        return None;
+    };
+    let ch = c.chars().next()?;
+    (ch.is_ascii() && c.chars().count() == 1).then(|| ch.to_ascii_lowercase())
+}
+
+fn us_char(code: &PhysicalKey) -> Option<char> {
+    let PhysicalKey::Code(code) = code else {
+        return None;
+    };
+    Some(match code {
+        KeyCode::KeyA => 'a',
+        KeyCode::KeyB => 'b',
+        KeyCode::KeyC => 'c',
+        KeyCode::KeyD => 'd',
+        KeyCode::KeyE => 'e',
+        KeyCode::KeyF => 'f',
+        KeyCode::KeyG => 'g',
+        KeyCode::KeyH => 'h',
+        KeyCode::KeyI => 'i',
+        KeyCode::KeyJ => 'j',
+        KeyCode::KeyK => 'k',
+        KeyCode::KeyL => 'l',
+        KeyCode::KeyM => 'm',
+        KeyCode::KeyN => 'n',
+        KeyCode::KeyO => 'o',
+        KeyCode::KeyP => 'p',
+        KeyCode::KeyQ => 'q',
+        KeyCode::KeyR => 'r',
+        KeyCode::KeyS => 's',
+        KeyCode::KeyT => 't',
+        KeyCode::KeyU => 'u',
+        KeyCode::KeyV => 'v',
+        KeyCode::KeyW => 'w',
+        KeyCode::KeyX => 'x',
+        KeyCode::KeyY => 'y',
+        KeyCode::KeyZ => 'z',
+        KeyCode::Digit1 => '1',
+        KeyCode::Digit2 => '2',
+        KeyCode::Digit3 => '3',
+        KeyCode::Digit4 => '4',
+        KeyCode::Digit5 => '5',
+        KeyCode::Digit6 => '6',
+        KeyCode::Digit7 => '7',
+        KeyCode::Digit8 => '8',
+        KeyCode::Digit9 => '9',
+        KeyCode::Digit0 => '0',
+        KeyCode::Minus => '-',
+        KeyCode::Equal => '=',
+        KeyCode::BracketLeft => '[',
+        KeyCode::BracketRight => ']',
+        KeyCode::Backslash => '\\',
+        KeyCode::Semicolon => ';',
+        KeyCode::Quote => '\'',
+        KeyCode::Comma => ',',
+        KeyCode::Period => '.',
+        KeyCode::Slash => '/',
+        KeyCode::Backquote => '`',
+        _ => return None,
+    })
 }
 
 fn shifted(c: char) -> char {
