@@ -241,7 +241,7 @@ fn draw_label_with_reset(
     let x = row.x + SETTINGS_INSET;
     let end = ui_text(frame, app, x, title_rect, label, p.text, clip);
     if let Some(key) = key
-        && is_changed(&app.config, &app.hc_config, key)
+        && is_changed(&app.config, &app.hc_config, &app.prefs, key)
     {
         let hovered = app.settings.hover == Some(Hit::Reset(key));
         let color = if hovered { p.accent } else { p.text_dim };
@@ -550,6 +550,16 @@ fn draw_setting_row(
             Some(key),
             app.config.terminal_copy_on_select == Some(true),
             Hit::CopyOnSelect,
+            clip,
+        ),
+        SettingKey::ClickToMoveCursor => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.prefs.click_to_move_cursor,
+            Hit::ClickToMoveCursor,
             clip,
         ),
         SettingKey::ShellIntegration => draw_switch_row(
@@ -1422,7 +1432,8 @@ fn draw_about_page(
         ("CLI 与控制", "tinc ls / new / split / send / capture / focus"),
         ("事件驱动等待", "tinc wait 与 send --wait（阻塞保护）"),
         ("跳转与桥接", "⌘⇧. 跳至待处理终端，tinc hooks / skill 集成"),
-        ("高清图片预览", "tinc preview 与 ⌘+点击图片，支持缩放与复制"),
+        ("图片预览", "tinc preview 与 ⌘+点击图片，支持缩放与复制"),
+        ("单击移动光标", "命令行内直接单击定位光标，支持折行且不影响拖动选字"),
         ("Herdr 集成", "可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH"),
     ];
     let ai_group = Rect::new(x, ai_y, w, SETTINGS_ROW * ai_rows.len() as f32);
