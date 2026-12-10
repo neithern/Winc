@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
 use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeChoice};
-#[cfg(target_os = "macos")]
 use winc_i18n::t;
 
 use crate::app::hc::{HcConfig, TerminalBackend};
@@ -73,13 +72,15 @@ const COMMON_MONO_FONTS: &[&str] = &[
     "Ubuntu Mono",
 ];
 
-/// 设置页分类（只保留终端应用必要的四页）。
+/// 设置页分类（只保留终端应用必要的五页）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     /// 外观与配色主题。
     Appearance,
-    /// 终端字号、光标、回滚与行为。
+    /// 终端字号、光标、显示与行为。
     Terminal,
+    /// Shell 集成与 `herdr-core` 后端。
+    Integration,
     /// 常用快捷键一览。
     Shortcuts,
     /// 版本与关于信息。
@@ -88,23 +89,88 @@ pub(crate) enum Page {
 
 impl Page {
     /// 全部设置分类页（按左侧栏顺序）。
-    pub(crate) const ALL: [Page; 4] = [Page::Appearance, Page::Terminal, Page::Shortcuts, Page::About];
+    pub(crate) const ALL: [Page; 5] = [
+        Page::Appearance,
+        Page::Terminal,
+        Page::Integration,
+        Page::Shortcuts,
+        Page::About,
+    ];
 
     /// 页面中文标题。
     pub(crate) fn title(self) -> &'static str {
         match self {
             Page::Appearance => "外观",
             Page::Terminal => "终端",
+            Page::Integration => "集成",
             Page::Shortcuts => "快捷键",
             Page::About => "关于",
         }
     }
+
+    /// 返回当前设置页的声明式分组结构（对齐 Winc `b3fcb30` 分组粒度）。
+    pub(crate) fn sections(self) -> Vec<SettingSection> {
+        use SettingKey as K;
+        let group = |title: &'static str, items: Vec<SettingKey>| SettingSection { title, items };
+        match self {
+            Page::Appearance => vec![
+                group("界面", vec![K::ThemeMode, K::Zoom]),
+                group("界面字体", vec![K::UiFont, K::UiSize, K::UiFontWeight]),
+                group("终端字体", vec![K::TermFont, K::TermSize, K::TermFontWeight]),
+                group(
+                    t!("settings-group-cursor"),
+                    vec![K::CursorStyle, K::CursorBlinking],
+                ),
+            ],
+            Page::Terminal => {
+                let mut behavior = vec![K::RightClick, K::CopyOnSelect, K::ConfirmClose];
+                if cfg!(target_os = "macos") {
+                    behavior.insert(0, K::OptionAsMeta);
+                }
+                vec![
+                    group(
+                        t!("settings-group-shell"),
+                        vec![K::DefaultShell, K::StartFolder],
+                    ),
+                    group("显示与缓冲", vec![K::Scrollback, K::Contrast, K::BoldBright]),
+                    group(t!("settings-group-behavior"), behavior),
+                ]
+            }
+            Page::Integration => vec![
+                group("Shell", vec![K::Prompt, K::ShellIntegration]),
+                group("后端", vec![K::TerminalBackend, K::HcShowInHerdr]),
+            ],
+            Page::Shortcuts | Page::About => Vec::new(),
+        }
+    }
+}
+
+/// 设置页内的一组设置项（标题 + 组内按顺序排列的设置项）。
+#[derive(Debug, Clone)]
+pub(crate) struct SettingSection {
+    /// 分组标题。
+    pub title: &'static str,
+    /// 组内设置项列表。
+    pub items: Vec<SettingKey>,
+}
+
+/// 单个设置项的声明式元数据（分组页面、搜索过滤、标题/说明与重置按钮的单一数据源）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SettingSpec {
+    /// 所属设置页。
+    pub page: Page,
+    /// 显示名称。
+    pub title: &'static str,
+    /// 可选的下方一行说明文字。
+    pub desc: Option<&'static str>,
+    /// 搜索匹配关键词（中英文同义词）。
+    pub keywords: &'static str,
 }
 
 /// 可恢复默认值的设置项标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingKey {
-    /// 外观模式。
+    /// 外观颜色模式。
     ThemeMode,
     /// 界面缩放。
     Zoom,
@@ -150,6 +216,185 @@ pub(crate) enum SettingKey {
     TerminalBackend,
     /// 是否将 herdr-core 终端同步显示在 Herdr App 中。
     HcShowInHerdr,
+}
+
+/// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
+pub(crate) const ALL_SETTINGS: [SettingKey; 23] = [
+    SettingKey::ThemeMode,
+    SettingKey::Zoom,
+    SettingKey::UiFont,
+    SettingKey::UiSize,
+    SettingKey::UiFontWeight,
+    SettingKey::DefaultShell,
+    SettingKey::StartFolder,
+    SettingKey::Prompt,
+    SettingKey::ShellIntegration,
+    SettingKey::TerminalBackend,
+    SettingKey::HcShowInHerdr,
+    SettingKey::TermFont,
+    SettingKey::TermSize,
+    SettingKey::TermFontWeight,
+    SettingKey::CursorStyle,
+    SettingKey::CursorBlinking,
+    SettingKey::Scrollback,
+    SettingKey::Contrast,
+    SettingKey::BoldBright,
+    SettingKey::OptionAsMeta,
+    SettingKey::RightClick,
+    SettingKey::CopyOnSelect,
+    SettingKey::ConfirmClose,
+];
+
+impl SettingKey {
+    /// 返回设置项的声明式元数据（标题、说明与搜索关键词对齐 Winc `b3fcb30`）。
+    pub(crate) fn spec(self) -> SettingSpec {
+        let (page, title, desc, keywords) = match self {
+            SettingKey::ThemeMode => (
+                Page::Appearance,
+                t!("settings-theme"),
+                None,
+                "appearance theme dark light auto 模式 颜色模式 外观 浅色 深色 跟随系统",
+            ),
+            SettingKey::Zoom => (
+                Page::Appearance,
+                t!("settings-ui-zoom"),
+                Some(t!("settings-ui-zoom-desc")),
+                "zoom scale 界面 缩放 比例",
+            ),
+            SettingKey::UiFont => (
+                Page::Appearance,
+                t!("settings-ui-font"),
+                None,
+                "ui font family appearance 界面 字体 后备",
+            ),
+            SettingKey::UiSize => (
+                Page::Appearance,
+                t!("settings-ui-size"),
+                None,
+                "ui font size appearance 界面 字体 大小 字号",
+            ),
+            SettingKey::UiFontWeight => (
+                Page::Appearance,
+                t!("settings-font-weight"),
+                None,
+                "ui font weight appearance 界面 字体 粗细 字重",
+            ),
+            SettingKey::TermFont => (
+                Page::Appearance,
+                t!("settings-terminal-font"),
+                None,
+                "terminal font family mono 终端 字体 等宽 后备",
+            ),
+            SettingKey::TermSize => (
+                Page::Appearance,
+                t!("settings-terminal-size"),
+                None,
+                "font size terminal 终端 字体 大小 字号",
+            ),
+            SettingKey::TermFontWeight => (
+                Page::Appearance,
+                t!("settings-terminal-font-weight"),
+                None,
+                "terminal font weight 终端 字体 粗细 字重",
+            ),
+            SettingKey::CursorStyle => (
+                Page::Appearance,
+                t!("settings-cursor-style"),
+                Some(t!("settings-terminal-cursor-style-desc")),
+                "cursor style block line underline 形状 方块 竖线 下划线",
+            ),
+            SettingKey::CursorBlinking => (
+                Page::Appearance,
+                t!("settings-terminal-cursor-blinking"),
+                Some(t!("settings-terminal-cursor-blinking-desc")),
+                "cursor blinking 闪烁",
+            ),
+            SettingKey::Scrollback => (
+                Page::Terminal,
+                "回滚行数",
+                Some("终端保留的历史输出行数"),
+                "scrollback history 缓冲 历史 回滚",
+            ),
+            SettingKey::Contrast => (
+                Page::Terminal,
+                "最低对比度",
+                Some("自动调整文字颜色以保证可读性"),
+                "contrast minimum 保护 对比度 可读性",
+            ),
+            SettingKey::BoldBright => (
+                Page::Terminal,
+                "粗体显示为亮色",
+                Some("粗体文字同时使用高亮色"),
+                "bold bright ansi 粗体 亮色",
+            ),
+            SettingKey::DefaultShell => (
+                Page::Terminal,
+                t!("settings-terminal-shell"),
+                Some(t!("settings-terminal-shell-desc")),
+                "shell zsh bash fish 默认 shell 终端",
+            ),
+            SettingKey::StartFolder => (
+                Page::Terminal,
+                t!("settings-terminal-start-folder"),
+                Some(t!("settings-terminal-start-folder-desc")),
+                "start folder cwd directory 启动 目录 工作目录",
+            ),
+            SettingKey::OptionAsMeta => (
+                Page::Terminal,
+                t!("settings-terminal-option-as-meta"),
+                Some(t!("settings-terminal-option-as-meta-desc")),
+                "option alt meta key esc 键 左侧 右侧",
+            ),
+            SettingKey::RightClick => (
+                Page::Terminal,
+                t!("settings-terminal-right-click"),
+                Some(t!("settings-terminal-right-click-desc")),
+                "right click menu copy paste 右键 菜单 复制 粘贴",
+            ),
+            SettingKey::CopyOnSelect => (
+                Page::Terminal,
+                t!("settings-terminal-copy-on-select"),
+                Some(t!("settings-terminal-copy-on-select-desc")),
+                "copy select clipboard 选中即复制 复制 剪贴板",
+            ),
+            SettingKey::ShellIntegration => (
+                Page::Integration,
+                t!("settings-terminal-shell-integration"),
+                Some("按命令分块显示输出，追踪当前目录"),
+                "shell integration block 命令块 目录 集成",
+            ),
+            SettingKey::Prompt => (
+                Page::Integration,
+                "提示符",
+                Some(t!("settings-terminal-prompt-desc")),
+                "prompt 内置 提示符 tinc",
+            ),
+            SettingKey::ConfirmClose => (
+                Page::Terminal,
+                t!("settings-terminal-confirm-close"),
+                Some(t!("settings-terminal-confirm-close-desc")),
+                "confirm close 关闭 确认",
+            ),
+            SettingKey::TerminalBackend => (
+                Page::Integration,
+                "终端后端",
+                Some("使用 herdr-core 托管新终端，支持关窗保活与手机端接入"),
+                "backend herdr core hc pty 后端 保活 远程 集成",
+            ),
+            SettingKey::HcShowInHerdr => (
+                Page::Integration,
+                "在 Herdr 中显示",
+                Some("为新建的 herdr-core 终端添加空间标签以同步到 Herdr"),
+                "herdr space app sync 同步 显示 集成",
+            ),
+        };
+        SettingSpec {
+            page,
+            title,
+            desc,
+            keywords,
+        }
+    }
 }
 
 /// 设置浮层内可点击部件。
@@ -217,6 +462,8 @@ pub(crate) enum Hit {
     /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口。
     #[cfg(target_os = "macos")]
     ToggleShellCommand,
+    /// 安装或更新 `herdr-core`（`hc`）命令行工具。
+    InstallHerdrCore,
     /// 「关于」页点击版本号复制到剪贴板。
     CopyVersion,
     /// 卡片主体（吞掉点击避免穿透关闭）。
@@ -248,6 +495,8 @@ pub(crate) enum HitEffect {
     /// 点击了「安装 / 更新 / 卸载 tinc 命令」。
     #[cfg(target_os = "macos")]
     ToggleShellCommand,
+    /// 点击了「安装 / 更新 herdr-core」。
+    InstallHerdrCore,
     /// 点击了版本号，需要复制版本信息到剪贴板。
     CopyVersion,
 }
@@ -285,6 +534,12 @@ pub(crate) struct SettingsUi {
     /// 最近一次安装或卸载命令行入口的简短提示（文案，是否错误）。
     #[cfg(target_os = "macos")]
     pub shell_command_notice: Option<(String, bool)>,
+    /// 当前探测到的 `herdr-core`（`hc`）可执行文件路径；未安装时为 `None`。
+    pub hc_bin_path: Option<String>,
+    /// 是否正在后台下载并安装 `herdr-core`。
+    pub hc_installing: bool,
+    /// 最近一次安装 `herdr-core` 的结果提示（文案，是否错误）。
+    pub hc_install_notice: Option<(String, bool)>,
 }
 
 impl Default for SettingsUi {
@@ -307,13 +562,16 @@ impl Default for SettingsUi {
             shell_command_busy: false,
             #[cfg(target_os = "macos")]
             shell_command_notice: None,
+            hc_bin_path: None,
+            hc_installing: false,
+            hc_install_notice: None,
         }
     }
 }
 
 impl SettingsUi {
-    /// 打开设置浮层。
-    pub(crate) fn open(&mut self) {
+    /// 打开设置浮层，并刷新系统集成与 `herdr-core` 安装状态。
+    pub(crate) fn open(&mut self, hc: &HcConfig) {
         self.open = true;
         self.scroll = 0.0;
         self.hover = None;
@@ -321,6 +579,7 @@ impl SettingsUi {
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
         // 后台预热已安装字体列表，避免首次打开「界面字体」菜单时卡顿。
         std::thread::spawn(cpui_render::installed_fonts);
+        self.refresh_hc_status(hc, true);
         #[cfg(target_os = "macos")]
         {
             self.default_terminal = crate::macos::is_default_terminal();
@@ -328,6 +587,14 @@ impl SettingsUi {
             if !self.shell_command_busy {
                 self.shell_command_notice = None;
             }
+        }
+    }
+
+    /// 刷新 `herdr-core` 本地探测路径。
+    pub(crate) fn refresh_hc_status(&mut self, hc: &HcConfig, clear_notice: bool) {
+        self.hc_bin_path = crate::app::hc::resolve_hc_bin(hc);
+        if clear_notice && !self.hc_installing {
+            self.hc_install_notice = None;
         }
     }
 
@@ -467,12 +734,15 @@ pub(crate) fn apply_hit(
                 ui.scroll = 0.0;
                 ui.version_copied = false;
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
-                #[cfg(target_os = "macos")]
-                if page == Page::About {
-                    ui.default_terminal = crate::macos::is_default_terminal();
-                    ui.shell_command_status = crate::shell_command::current_status();
-                    if !ui.shell_command_busy {
-                        ui.shell_command_notice = None;
+                if page == Page::Integration {
+                    ui.refresh_hc_status(hc, true);
+                    #[cfg(target_os = "macos")]
+                    {
+                        ui.default_terminal = crate::macos::is_default_terminal();
+                        ui.shell_command_status = crate::shell_command::current_status();
+                        if !ui.shell_command_busy {
+                            ui.shell_command_notice = None;
+                        }
                     }
                 }
             }
@@ -604,6 +874,7 @@ pub(crate) fn apply_hit(
         }
         Hit::TerminalBackend(choice) => {
             hc.backend = choice;
+            ui.refresh_hc_status(hc, true);
             HitEffect::HcConfigChanged
         }
         Hit::HcShowInHerdr => {
@@ -635,6 +906,7 @@ pub(crate) fn apply_hit(
                 SettingKey::ConfirmClose => config.terminal_confirm_close = None,
                 SettingKey::TerminalBackend => {
                     hc.backend = TerminalBackend::Local;
+                    ui.refresh_hc_status(hc, true);
                     return HitEffect::HcConfigChanged;
                 }
                 SettingKey::HcShowInHerdr => {
@@ -648,6 +920,7 @@ pub(crate) fn apply_hit(
         Hit::ToggleDefaultTerminal => HitEffect::ToggleDefaultTerminal,
         #[cfg(target_os = "macos")]
         Hit::ToggleShellCommand => HitEffect::ToggleShellCommand,
+        Hit::InstallHerdrCore => HitEffect::InstallHerdrCore,
         Hit::CopyVersion => {
             ui.version_copied = true;
             HitEffect::CopyVersion
