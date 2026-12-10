@@ -95,6 +95,8 @@ pub enum MenuCommand {
     RemoteHcMachinesMenu,
     /// 在最近一次远程机器列表缓存中指定下标的机器上新建终端。
     NewHcTabOnMachine(usize),
+    /// 连接到本机 SSH 配置缓存中指定下标的主机。
+    ConnectSshHost(usize),
 }
 
 const RENAME_BASE: isize = 10_000;
@@ -111,6 +113,7 @@ const TERM_FALLBACK_FONT_BASE: isize = 700_000;
 const ATTACH_HC_BASE: isize = 800_000;
 const COPY_HC_ADDR_BASE: isize = 900_000;
 const REMOTE_HC_MACHINE_BASE: isize = 1_000_000;
+const CONNECT_SSH_BASE: isize = 1_100_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -162,11 +165,15 @@ impl MenuCommand {
             Self::AttachHcTerminal(i) => ATTACH_HC_BASE + i as isize,
             Self::CopyHcAddress(i) => COPY_HC_ADDR_BASE + i as isize,
             Self::NewHcTabOnMachine(i) => REMOTE_HC_MACHINE_BASE + i as isize,
+            Self::ConnectSshHost(i) => CONNECT_SSH_BASE + i as isize,
         }
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= CONNECT_SSH_BASE {
+            return Some(Self::ConnectSshHost((tag - CONNECT_SSH_BASE) as usize));
+        }
         if tag >= REMOTE_HC_MACHINE_BASE {
             return Some(Self::NewHcTabOnMachine(
                 (tag - REMOTE_HC_MACHINE_BASE) as usize,
