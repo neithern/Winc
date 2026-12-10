@@ -9,7 +9,9 @@ use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeCh
 use winc_i18n::t;
 
 use super::*;
-use crate::app::settings::{DEFAULT_FONT_WEIGHT, Hit, Page, SettingKey, ZOOM_STEPS, is_changed};
+use crate::app::settings::{
+    ALL_SETTINGS, DEFAULT_FONT_WEIGHT, Hit, Page, SettingKey, ZOOM_STEPS, is_changed,
+};
 use crate::app::terminal::command_words;
 use crate::app::hc::TerminalBackend;
 use crate::app::{App, Focus};
@@ -18,8 +20,8 @@ use crate::theme::{
     BUTTON, CODE_FONT, Palette, RADIUS_CARD, RADIUS_ROW, RADIUS_TAB, SETTINGS_BOTTOM,
     SETTINGS_CONTROL_H, SETTINGS_GLYPH_PAD, SETTINGS_GROUP_GAP, SETTINGS_H, SETTINGS_HEADER,
     SETTINGS_INSET, SETTINGS_LOGO, SETTINGS_MARGIN, SETTINGS_NAV_GAP, SETTINGS_NAV_ROW,
-    SETTINGS_NAV_W, SETTINGS_PAD, SETTINGS_ROW, SETTINGS_SEGMENT_W, SETTINGS_STEP_W,
-    SETTINGS_SWITCH_H, SETTINGS_SWITCH_W, SETTINGS_TITLE, SETTINGS_VALUE_W, SETTINGS_W, UI_FONT,
+    SETTINGS_NAV_W, SETTINGS_PAD, SETTINGS_ROW, SETTINGS_STEP_W, SETTINGS_SWITCH_H,
+    SETTINGS_SWITCH_W, SETTINGS_TITLE, SETTINGS_VALUE_W, SETTINGS_W, UI_FONT,
 };
 
 /// 分段控件内滑块与底槽之间的间距（逻辑像素，与 Winc `layout/workspace/sidebar.rs` 一致）。
@@ -58,7 +60,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let nav_w = SETTINGS_NAV_W.min(card.w * 0.30);
     let nav = Rect::new(card.x, card.y, nav_w, card.h);
     let r = RADIUS_CARD;
-    frame.rect_corners(nav, [r, 0.0, 0.0, r], p.group_bg, card);
+    frame.rect_clipped(nav, [r, 0.0, 0.0, r], p.group_bg, card);
 
     // 左侧顶部搜索框（对齐 Winc `draw_search`）。
     let search = Rect::new(nav.x + 12.0, nav.y + 12.0, nav.w - 24.0, SETTINGS_CONTROL_H);
@@ -84,6 +86,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         match page {
             Page::Appearance => icons::appearance(frame, icon, p.text, nav),
             Page::Terminal => icons::console(frame, icon, p.text, nav),
+            Page::Integration => icons::modules(frame, icon, p.text, nav),
             Page::Shortcuts => icons::keyboard(frame, icon, p.text, nav),
             Page::About => icons::about(frame, icon, p.text, nav),
         }
@@ -141,6 +144,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             match app.settings.page {
                 Page::Appearance => draw_appearance(app, frame, body, x, w, start_y),
                 Page::Terminal => draw_terminal_page(app, frame, body, x, w, start_y),
+                Page::Integration => draw_integration_page(app, frame, body, x, w, start_y),
                 Page::Shortcuts => draw_shortcuts_page(app, frame, body, x, w, start_y),
                 Page::About => draw_about_page(app, frame, body, x, w, start_y),
             }
@@ -195,27 +199,9 @@ fn draw_heading(app: &App, frame: &mut Frame<'_>, x: f32, y: f32, w: f32, title:
     rect.bottom()
 }
 
-/// 返回设置项名称下方的说明文字（参考 Winc `settings.ftl`），无说明时返回 `None`。
+/// 返回设置项名称下方的说明文字（来自 `SettingKey::spec()`），无说明时返回 `None`。
 fn setting_desc(key: SettingKey) -> Option<&'static str> {
-    match key {
-        SettingKey::Zoom => Some("整个窗口按同一比例放大或缩小"),
-        SettingKey::CursorStyle => Some("程序未指定形状时使用的光标样式"),
-        SettingKey::CursorBlinking => Some("程序自行设置光标时以程序为准"),
-        SettingKey::Scrollback => Some("终端保留的历史输出行数"),
-        SettingKey::Contrast => Some("自动调整文字颜色以保证可读性"),
-        SettingKey::BoldBright => Some("粗体文字同时使用高亮色"),
-        SettingKey::DefaultShell => Some(t!("settings-terminal-shell-desc")),
-        SettingKey::StartFolder => Some(t!("settings-terminal-start-folder-desc")),
-        SettingKey::OptionAsMeta => Some(t!("settings-terminal-option-as-meta-desc")),
-        SettingKey::RightClick => Some(t!("settings-terminal-right-click-desc")),
-        SettingKey::CopyOnSelect => Some("选中文字后自动复制到剪贴板"),
-        SettingKey::ShellIntegration => Some("按命令分块显示输出，追踪当前目录"),
-        SettingKey::Prompt => Some("替换默认提示符，显示目录、Git 分支和退出状态"),
-        SettingKey::ConfirmClose => Some("关闭仍有程序运行的标签页前先确认"),
-        SettingKey::TerminalBackend => Some("使用 herdr-core 托管新终端，支持关窗保活与手机端接入"),
-        SettingKey::HcShowInHerdr => Some("为新建的 herdr-core 终端添加空间标签以同步到 Herdr App"),
-        _ => None,
-    }
+    key.spec().desc
 }
 
 /// 返回设置项一行的高度（有说明文字时使用两行高）。
@@ -306,7 +292,7 @@ fn draw_setting_group(
     group.bottom()
 }
 
-/// 绘制单个设置项对应的行。
+/// 绘制单个设置项对应的行（由 `SettingKey::spec()` 提供标题与说明，收敛至通用控件渲染器）。
 fn draw_setting_row(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -314,33 +300,200 @@ fn draw_setting_row(
     key: SettingKey,
     clip: Rect,
 ) {
+    let label = key.spec().title;
+    let weight_min = *Config::FONT_WEIGHT_RANGE.start() as u16;
+    let weight_max = *Config::FONT_WEIGHT_RANGE.end() as u16;
     match key {
-        SettingKey::ThemeMode => draw_mode_row(app, frame, row, clip),
-        SettingKey::Zoom => draw_zoom_row(app, frame, row, clip),
-        SettingKey::UiFont => draw_ui_font_row(app, frame, row, clip),
-        SettingKey::UiSize => draw_ui_size_row(app, frame, row, clip),
-        SettingKey::UiFontWeight => draw_ui_font_weight_row(app, frame, row, clip),
-        SettingKey::TermFont => draw_term_font_row(app, frame, row, clip),
-        SettingKey::TermSize => draw_term_size_row(app, frame, row, clip),
-        SettingKey::TermFontWeight => draw_term_font_weight_row(app, frame, row, clip),
-        SettingKey::CursorStyle => draw_cursor_style_row(app, frame, row, clip),
+        SettingKey::ThemeMode => {
+            let choices = [
+                (ThemeChoice::Auto, "跟随系统"),
+                (ThemeChoice::Light, "浅色"),
+                (ThemeChoice::Dark, "深色"),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.config.theme.unwrap_or(ThemeChoice::Auto),
+                &choices,
+                Hit::ThemeMode,
+                clip,
+            );
+        }
+        SettingKey::Zoom => {
+            let cur = app.config.ui_zoom.unwrap_or(100);
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{cur}%"),
+                cur <= ZOOM_STEPS[0],
+                cur >= *ZOOM_STEPS.last().unwrap_or(&200),
+                Hit::Zoom(false),
+                Hit::Zoom(true),
+                clip,
+            );
+        }
+        SettingKey::UiFont => {
+            let configured = app.config.ui_font.clone();
+            draw_font_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                configured.as_deref(),
+                Hit::UiFontMenu,
+                clip,
+            );
+        }
+        SettingKey::UiSize => {
+            let size = app.config.ui_size.unwrap_or(UI_FONT);
+            let range = Config::UI_SIZE_RANGE;
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{size:.0}"),
+                size <= *range.start(),
+                size >= *range.end(),
+                Hit::UiSize(false),
+                Hit::UiSize(true),
+                clip,
+            );
+        }
+        SettingKey::UiFontWeight => {
+            let weight = app.config.ui_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{weight}"),
+                weight <= weight_min,
+                weight >= weight_max,
+                Hit::UiFontWeight(false),
+                Hit::UiFontWeight(true),
+                clip,
+            );
+        }
+        SettingKey::TermFont => {
+            let configured = app.config.terminal_font.clone();
+            draw_font_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                configured.as_deref(),
+                Hit::TermFontMenu,
+                clip,
+            );
+        }
+        SettingKey::TermSize => {
+            let size = app.config.terminal_size.unwrap_or(CODE_FONT);
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{size:.0}"),
+                size <= 8.0,
+                size >= 32.0,
+                Hit::TermSize(false),
+                Hit::TermSize(true),
+                clip,
+            );
+        }
+        SettingKey::TermFontWeight => {
+            let weight = app.config.terminal_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{weight}"),
+                weight <= weight_min,
+                weight >= weight_max,
+                Hit::TermFontWeight(false),
+                Hit::TermFontWeight(true),
+                clip,
+            );
+        }
+        SettingKey::CursorStyle => {
+            let choices = [
+                (CursorStyle::Block, t!("settings-cursor-style-block")),
+                (CursorStyle::Line, t!("settings-cursor-style-line")),
+                (CursorStyle::Underline, t!("settings-cursor-style-underline")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.config.terminal_cursor_style.unwrap_or(CursorStyle::Block),
+                &choices,
+                Hit::CursorStyle,
+                clip,
+            );
+        }
         SettingKey::CursorBlinking => draw_switch_row(
             app,
             frame,
             row,
-            "光标闪烁",
+            label,
             Some(key),
             app.config.terminal_cursor_blinking != Some(false),
             Hit::CursorBlinking,
             clip,
         ),
-        SettingKey::Scrollback => draw_scrollback_row(app, frame, row, clip),
-        SettingKey::Contrast => draw_contrast_row(app, frame, row, clip),
+        SettingKey::Scrollback => {
+            let lines = app.config.terminal_scrollback.unwrap_or(10_000);
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{lines}"),
+                lines <= 1_000,
+                lines >= 100_000,
+                Hit::Scrollback(false),
+                Hit::Scrollback(true),
+                clip,
+            );
+        }
+        SettingKey::Contrast => {
+            let contrast = app.config.terminal_minimum_contrast.unwrap_or(3.0);
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{contrast:.1}"),
+                contrast <= 0.0,
+                contrast >= 7.0,
+                Hit::Contrast(false),
+                Hit::Contrast(true),
+                clip,
+            );
+        }
         SettingKey::BoldBright => draw_switch_row(
             app,
             frame,
             row,
-            "粗体显示为亮色",
+            label,
             Some(key),
             app.config.terminal_bold_is_bright == Some(true),
             Hit::BoldBright,
@@ -348,13 +501,52 @@ fn draw_setting_row(
         ),
         SettingKey::DefaultShell => draw_default_shell_row(app, frame, row, clip),
         SettingKey::StartFolder => draw_start_folder_row(app, frame, row, clip),
-        SettingKey::OptionAsMeta => draw_option_as_meta_row(app, frame, row, clip),
-        SettingKey::RightClick => draw_right_click_row(app, frame, row, clip),
+        SettingKey::OptionAsMeta => {
+            let choices = [
+                (OptionAsMeta::Left, t!("settings-terminal-option-as-meta-left")),
+                (OptionAsMeta::Right, t!("settings-terminal-option-as-meta-right")),
+                (OptionAsMeta::Both, t!("settings-terminal-option-as-meta-both")),
+                (OptionAsMeta::None, t!("settings-terminal-option-as-meta-none")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.config.option_as_meta.unwrap_or(OptionAsMeta::Both),
+                &choices,
+                Hit::OptionAsMeta,
+                clip,
+            );
+        }
+        SettingKey::RightClick => {
+            let choices = [
+                (TerminalRightClick::Menu, t!("settings-terminal-right-click-menu")),
+                (
+                    TerminalRightClick::CopyOrPaste,
+                    t!("settings-terminal-right-click-copy-or-paste"),
+                ),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.config
+                    .terminal_right_click
+                    .unwrap_or(TerminalRightClick::Menu),
+                &choices,
+                Hit::RightClick,
+                clip,
+            );
+        }
         SettingKey::CopyOnSelect => draw_switch_row(
             app,
             frame,
             row,
-            "选中时复制",
+            label,
             Some(key),
             app.config.terminal_copy_on_select == Some(true),
             Hit::CopyOnSelect,
@@ -364,7 +556,7 @@ fn draw_setting_row(
             app,
             frame,
             row,
-            "Shell 集成",
+            label,
             Some(key),
             app.config.terminal_shell_integration != Some(false),
             Hit::ShellIntegration,
@@ -374,7 +566,7 @@ fn draw_setting_row(
             app,
             frame,
             row,
-            "Tinc 提示符",
+            label,
             Some(key),
             app.config.terminal_prompt != Some(false),
             Hit::Prompt,
@@ -384,24 +576,60 @@ fn draw_setting_row(
             app,
             frame,
             row,
-            "关闭前确认",
+            label,
             Some(key),
             app.config.terminal_confirm_close != Some(false),
             Hit::ConfirmClose,
             clip,
         ),
-        SettingKey::TerminalBackend => draw_terminal_backend_row(app, frame, row, clip),
+        SettingKey::TerminalBackend => {
+            let choices = [
+                (TerminalBackend::Local, "内置 PTY"),
+                (TerminalBackend::HerdrCore, "herdr-core"),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.hc_config.backend,
+                &choices,
+                Hit::TerminalBackend,
+                clip,
+            );
+        }
         SettingKey::HcShowInHerdr => draw_switch_row(
             app,
             frame,
             row,
-            "在 Herdr App 中显示",
+            label,
             Some(key),
             app.hc_config.show_in_herdr,
             Hit::HcShowInHerdr,
             clip,
         ),
     }
+}
+
+/// 按 `Page::sections()` 依次绘制某一设置页的全部声明式分组。
+fn draw_page_sections(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+    x: f32,
+    w: f32,
+    mut y: f32,
+    page: Page,
+) -> f32 {
+    let sections = page.sections();
+    for (i, section) in sections.iter().enumerate() {
+        if i > 0 {
+            y += SETTINGS_GROUP_GAP;
+        }
+        y = draw_setting_group(app, frame, clip, x, w, y, section.title, &section.items);
+    }
+    y
 }
 
 /// 绘制外观页：界面组、字体组、深色主题网格、浅色主题网格。
@@ -413,110 +641,12 @@ fn draw_appearance(
     w: f32,
     mut y: f32,
 ) -> f32 {
-    y = draw_setting_group(
-        app,
-        frame,
-        clip,
-        x,
-        w,
-        y,
-        "界面",
-        &[SettingKey::ThemeMode, SettingKey::Zoom],
-    );
+    y = draw_page_sections(app, frame, clip, x, w, y, Page::Appearance);
     y += SETTINGS_GROUP_GAP;
-
-    y = draw_setting_group(
-        app,
-        frame,
-        clip,
-        x,
-        w,
-        y,
-        "字体",
-        &[SettingKey::UiFont, SettingKey::UiSize, SettingKey::UiFontWeight],
-    );
-    y += SETTINGS_GROUP_GAP;
-
     y = draw_theme_section(app, frame, clip, x, w, y, "深色主题", true);
     y += SETTINGS_GROUP_GAP;
     y = draw_theme_section(app, frame, clip, x, w, y, "浅色主题", false);
     y
-}
-
-fn draw_mode_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-    let track_w = SETTINGS_SEGMENT_W.iter().sum::<f32>() + SEGMENT_SPACING * 2.0;
-    let track = Rect::new(
-        row.right() - SETTINGS_INSET - track_w,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        track_w,
-        SETTINGS_CONTROL_H,
-    );
-    draw_label_with_reset(app, frame, row, "模式", Some(SettingKey::ThemeMode), track.x, clip);
-    let mode = app.config.theme.unwrap_or(ThemeChoice::Auto);
-    let choices = [
-        (ThemeChoice::Auto, "跟随系统"),
-        (ThemeChoice::Light, "浅色"),
-        (ThemeChoice::Dark, "深色"),
-    ];
-    let segment_at = |i: usize| {
-        let offset: f32 = SETTINGS_SEGMENT_W[..i].iter().sum();
-        Rect::new(
-            track.x + SEGMENT_SPACING + offset,
-            track.y + SEGMENT_SPACING,
-            SETTINGS_SEGMENT_W[i],
-            track.h - SEGMENT_SPACING * 2.0,
-        )
-    };
-    let active_idx = choices.iter().position(|(c, _)| *c == mode);
-    controls::segment_track(
-        frame,
-        p,
-        track,
-        p.group_bg,
-        active_idx.map(segment_at),
-        clip,
-    );
-    for (i, (choice, text)) in choices.into_iter().enumerate() {
-        let seg = segment_at(i);
-        let selected = mode == choice;
-        let hovered = app.settings.hover == Some(Hit::ThemeMode(choice));
-        if hovered && !selected {
-            frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
-        }
-        let color = if selected || hovered {
-            p.text
-        } else {
-            p.text_muted
-        };
-        let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
-        let tx = (seg.x + (seg.w - tw) / 2.0).round();
-        ui_text_small(frame, app, tx, seg, text, color, clip);
-        let hit = seg.intersect(clip);
-        if hit.h > 0.0 && hit.w > 0.0 {
-            app.settings.hits.push((hit, Hit::ThemeMode(choice)));
-        }
-    }
-}
-
-fn draw_zoom_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let cur = app.config.ui_zoom.unwrap_or(100);
-    let at_min = cur <= ZOOM_STEPS[0];
-    let at_max = cur >= *ZOOM_STEPS.last().unwrap_or(&200);
-    draw_stepper_row(
-        app,
-        frame,
-        row,
-        "缩放",
-        Some(SettingKey::Zoom),
-        &format!("{cur}%"),
-        at_min,
-        at_max,
-        Hit::Zoom(false),
-        Hit::Zoom(true),
-        clip,
-    );
 }
 
 /// 绘制带右侧下拉箭头的原生菜单行（供字体、默认 Shell 与启动目录共用）。
@@ -597,57 +727,6 @@ fn draw_font_row(
         None => (t!("settings-font-default"), String::new()),
     };
     draw_popup_row(app, frame, row, label, key, main, &more, hit, clip);
-}
-
-fn draw_ui_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let configured = app.config.ui_font.clone();
-    draw_font_row(
-        app,
-        frame,
-        row,
-        "字体",
-        SettingKey::UiFont,
-        configured.as_deref(),
-        Hit::UiFontMenu,
-        clip,
-    );
-}
-
-fn draw_ui_size_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let size = app.config.ui_size.unwrap_or(UI_FONT);
-    let range = Config::UI_SIZE_RANGE;
-    draw_stepper_row(
-        app,
-        frame,
-        row,
-        "字号",
-        Some(SettingKey::UiSize),
-        &format!("{size:.0}"),
-        size <= *range.start(),
-        size >= *range.end(),
-        Hit::UiSize(false),
-        Hit::UiSize(true),
-        clip,
-    );
-}
-
-fn draw_ui_font_weight_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let weight = app.config.ui_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
-    let min = *Config::FONT_WEIGHT_RANGE.start() as u16;
-    let max = *Config::FONT_WEIGHT_RANGE.end() as u16;
-    draw_stepper_row(
-        app,
-        frame,
-        row,
-        "字重",
-        Some(SettingKey::UiFontWeight),
-        &format!("{weight}"),
-        weight <= min,
-        weight >= max,
-        Hit::UiFontWeight(false),
-        Hit::UiFontWeight(true),
-        clip,
-    );
 }
 
 /// 绘制深色或浅色主题分组：4 列 16:10 `mini_window` 缩略图 + 双环选中边框 + 居中名称（与 Winc 一致）。
@@ -733,79 +812,164 @@ fn draw_theme_section(
 }
 
 /// 终端设置页：字体与光标、显示与缓冲、行为与集成三组。
+/// 绘制终端设置页（按 `Page::Terminal.sections()` 声明式分组渲染）。
 fn draw_terminal_page(
     app: &mut App,
     frame: &mut Frame<'_>,
     clip: Rect,
     x: f32,
     w: f32,
-    mut y: f32,
+    y: f32,
 ) -> f32 {
-    y = draw_setting_group(
-        app,
-        frame,
-        clip,
-        x,
-        w,
-        y,
-        "字体与光标",
-        &[
-            SettingKey::TermFont,
-            SettingKey::TermSize,
-            SettingKey::TermFontWeight,
-            SettingKey::CursorStyle,
-            SettingKey::CursorBlinking,
-        ],
-    );
-    y += SETTINGS_GROUP_GAP;
+    draw_page_sections(app, frame, clip, x, w, y, Page::Terminal)
+}
 
-    y = draw_setting_group(
-        app,
-        frame,
-        clip,
-        x,
-        w,
-        y,
-        "显示与缓冲",
-        &[
-            SettingKey::Scrollback,
-            SettingKey::Contrast,
-            SettingKey::BoldBright,
-        ],
-    );
-    y += SETTINGS_GROUP_GAP;
+/// 绘制集成设置页：Shell 集成、后端配置（选择 `herdr-core` 时自动展示检测状态与安装按钮），以及 macOS 下的系统集成。
+fn draw_integration_page(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+    x: f32,
+    w: f32,
+    y: f32,
+) -> f32 {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
 
-    y = draw_setting_group(
+    // 1. Shell 分组。
+    let y = draw_setting_group(
         app,
         frame,
         clip,
         x,
         w,
         y,
-        "行为与集成",
-        &[
-            SettingKey::DefaultShell,
-            SettingKey::StartFolder,
-            SettingKey::OptionAsMeta,
-            SettingKey::RightClick,
-            SettingKey::CopyOnSelect,
-            SettingKey::ShellIntegration,
-            SettingKey::Prompt,
-            SettingKey::ConfirmClose,
-        ],
+        "Shell",
+        &[SettingKey::Prompt, SettingKey::ShellIntegration],
     );
-    y += SETTINGS_GROUP_GAP;
 
-    draw_setting_group(
-        app,
-        frame,
-        clip,
-        x,
-        w,
-        y,
-        "后端与保活",
-        &[SettingKey::TerminalBackend, SettingKey::HcShowInHerdr],
-    )
+    // 2. 后端分组：选中 herdr-core 时在「终端后端」下方自动展示安装状态与安装/更新按钮。
+    let y = y + SETTINGS_GROUP_GAP;
+    let y = draw_heading(app, frame, x, y, w, "后端", clip);
+    let show_hc_status = app.hc_config.backend == TerminalBackend::HerdrCore;
+    let backend_h = setting_row_height(SettingKey::TerminalBackend);
+    let status_h = if show_hc_status { SETTINGS_ROW } else { 0.0 };
+    let show_in_herdr_h = setting_row_height(SettingKey::HcShowInHerdr);
+    let backend_group = Rect::new(x, y, w, backend_h + status_h + show_in_herdr_h);
+    frame.rect_clipped(backend_group, RADIUS_CARD, p.group_bg, clip);
+
+    let mut ry = y;
+    let r_backend = Rect::new(x, ry, w, backend_h);
+    draw_setting_row(app, frame, r_backend, SettingKey::TerminalBackend, clip);
+    ry += backend_h;
+
+    if show_hc_status {
+        draw_separator(frame, p, x, ry, w, clip);
+        let r_status = Rect::new(x, ry, w, SETTINGS_ROW);
+        draw_hc_status_row(app, frame, r_status, clip);
+        ry += SETTINGS_ROW;
+    }
+
+    draw_separator(frame, p, x, ry, w, clip);
+    let r_show = Rect::new(x, ry, w, show_in_herdr_h);
+    draw_setting_row(app, frame, r_show, SettingKey::HcShowInHerdr, clip);
+    let y = backend_group.bottom();
+
+    // 3. 系统分组（macOS：默认终端与 tinc 命令）。
+    #[cfg(target_os = "macos")]
+    {
+        let y = y + SETTINGS_GROUP_GAP;
+        let y = draw_heading(app, frame, x, y, w, "系统", clip);
+        let g = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
+        frame.rect_clipped(g, RADIUS_CARD, p.group_bg, clip);
+        let r0 = Rect::new(x, y, w, SETTINGS_ROW);
+        draw_default_terminal_row(app, frame, r0, clip);
+        draw_separator(frame, p, x, r0.bottom(), w, clip);
+        let r1 = Rect::new(x, r0.bottom(), w, SETTINGS_ROW);
+        draw_shell_command_row(app, frame, r1, clip);
+        return g.bottom();
+    }
+    #[cfg(not(target_os = "macos"))]
+    y
+}
+
+/// 绘制 `herdr-core` 安装状态与一键安装/更新按钮（参考 Mayoi `hcinstall.go`）。
+fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    use crate::app::hc;
+
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let busy = app.settings.hc_installing;
+    let installed_path = app.settings.hc_bin_path.as_deref();
+    let installed = installed_path.is_some();
+    let can_install = hc::can_install();
+
+    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "herdr-core", p.text, clip);
+    let (hint, hint_color): (String, Color) = if busy {
+        ("正在下载并安装 herdr-core…".to_owned(), p.accent)
+    } else if let Some((msg, is_err)) = &app.settings.hc_install_notice {
+        (msg.clone(), if *is_err { p.error } else { p.accent })
+    } else if let Some(path) = installed_path {
+        (format!("已安装（{}）", hc::shorten_home(path)), p.text_dim)
+    } else if can_install {
+        ("未安装，可一键安装至 ~/.local/bin".to_owned(), p.text_dim)
+    } else {
+        ("未安装（当前系统暂不支持一键安装）".to_owned(), p.text_dim)
+    };
+
+    let btn_label = if busy {
+        "安装中…"
+    } else if installed {
+        "更新 herdr-core"
+    } else {
+        "安装 herdr-core"
+    };
+    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
+    let bw = (tw + 20.0).ceil();
+    let btn = Rect::new(
+        row.right() - SETTINGS_INSET - bw,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        bw,
+        SETTINGS_CONTROL_H,
+    );
+
+    let hint_x = end + 10.0;
+    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
+    if hint_max_w > 12.0 {
+        let shown = truncate_end(frame, &hint, app.fonts.ui_small, hint_max_w);
+        ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
+    }
+
+    let clickable = !busy && can_install;
+    let hovered = clickable && app.settings.hover == Some(Hit::InstallHerdrCore);
+    let primary = clickable && !installed;
+    let fill = if primary {
+        if hovered {
+            p.accent.alpha(0.88)
+        } else {
+            p.accent
+        }
+    } else if hovered {
+        p.hover
+    } else {
+        p.selected_inactive
+    };
+    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    let text_color = if primary {
+        p.editor_bg
+    } else if clickable {
+        p.text
+    } else {
+        p.text_dim
+    };
+    let tx = (btn.x + (btn.w - tw) / 2.0).round();
+    ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
+    if clickable {
+        let hit = btn.intersect(clip);
+        if hit.h > 0.0 && hit.w > 0.0 {
+            app.settings.hits.push((hit, Hit::InstallHerdrCore));
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -935,56 +1099,6 @@ fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip:
             app.settings.hits.push((hit, Hit::ToggleShellCommand));
         }
     }
-}
-
-fn draw_term_font_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let configured = app.config.terminal_font.clone();
-    draw_font_row(
-        app,
-        frame,
-        row,
-        t!("settings-terminal-font"),
-        SettingKey::TermFont,
-        configured.as_deref(),
-        Hit::TermFontMenu,
-        clip,
-    );
-}
-
-fn draw_term_size_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let size = app.config.terminal_size.unwrap_or(CODE_FONT);
-    draw_stepper_row(
-        app,
-        frame,
-        row,
-        t!("settings-terminal-size"),
-        Some(SettingKey::TermSize),
-        &format!("{size:.0}"),
-        size <= 8.0,
-        size >= 32.0,
-        Hit::TermSize(false),
-        Hit::TermSize(true),
-        clip,
-    );
-}
-
-fn draw_term_font_weight_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let weight = app.config.terminal_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
-    let min = *Config::FONT_WEIGHT_RANGE.start() as u16;
-    let max = *Config::FONT_WEIGHT_RANGE.end() as u16;
-    draw_stepper_row(
-        app,
-        frame,
-        row,
-        t!("settings-terminal-font-weight"),
-        Some(SettingKey::TermFontWeight),
-        &format!("{weight}"),
-        weight <= min,
-        weight >= max,
-        Hit::TermFontWeight(false),
-        Hit::TermFontWeight(true),
-        clip,
-    );
 }
 
 fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
@@ -1126,216 +1240,6 @@ fn draw_segmented_row<T: Copy + PartialEq>(
             app.settings.hits.push((hit_rect, hit));
         }
     }
-}
-
-fn draw_option_as_meta_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let choices = [
-        (OptionAsMeta::Left, t!("settings-terminal-option-as-meta-left")),
-        (OptionAsMeta::Right, t!("settings-terminal-option-as-meta-right")),
-        (OptionAsMeta::Both, t!("settings-terminal-option-as-meta-both")),
-        (OptionAsMeta::None, t!("settings-terminal-option-as-meta-none")),
-    ];
-    draw_segmented_row(
-        app,
-        frame,
-        row,
-        t!("settings-terminal-option-as-meta"),
-        SettingKey::OptionAsMeta,
-        app.config.option_as_meta.unwrap_or(OptionAsMeta::Both),
-        &choices,
-        Hit::OptionAsMeta,
-        clip,
-    );
-}
-
-fn draw_right_click_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let choices = [
-        (TerminalRightClick::Menu, t!("settings-terminal-right-click-menu")),
-        (TerminalRightClick::CopyOrPaste, t!("settings-terminal-right-click-copy-or-paste")),
-    ];
-    draw_segmented_row(
-        app,
-        frame,
-        row,
-        t!("settings-terminal-right-click"),
-        SettingKey::RightClick,
-        app.config.terminal_right_click.unwrap_or(TerminalRightClick::Menu),
-        &choices,
-        Hit::RightClick,
-        clip,
-    );
-}
-
-fn draw_cursor_style_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-    let styles = [
-        (CursorStyle::Block, "方块", 44.0),
-        (CursorStyle::Line, "竖线", 44.0),
-        (CursorStyle::Underline, "下划线", 54.0),
-    ];
-    let track_w = styles.iter().map(|(_, _, sw)| *sw).sum::<f32>() + SEGMENT_SPACING * 2.0;
-    let track = Rect::new(
-        row.right() - SETTINGS_INSET - track_w,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        track_w,
-        SETTINGS_CONTROL_H,
-    );
-    draw_label_with_reset(
-        app,
-        frame,
-        row,
-        "光标样式",
-        Some(SettingKey::CursorStyle),
-        track.x,
-        clip,
-    );
-    let current = app.config.terminal_cursor_style.unwrap_or(CursorStyle::Block);
-    let seg_at = |i: usize| {
-        let offset: f32 = styles[..i].iter().map(|(_, _, sw)| *sw).sum();
-        Rect::new(
-            track.x + SEGMENT_SPACING + offset,
-            track.y + SEGMENT_SPACING,
-            styles[i].2,
-            track.h - SEGMENT_SPACING * 2.0,
-        )
-    };
-    let active_idx = styles.iter().position(|(s, _, _)| *s == current);
-    controls::segment_track(
-        frame,
-        p,
-        track,
-        p.group_bg,
-        active_idx.map(seg_at),
-        clip,
-    );
-    for (i, (style, text, _)) in styles.into_iter().enumerate() {
-        let seg = seg_at(i);
-        let selected = current == style;
-        let hovered = app.settings.hover == Some(Hit::CursorStyle(style));
-        if hovered && !selected {
-            frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
-        }
-        let color = if selected || hovered {
-            p.text
-        } else {
-            p.text_muted
-        };
-        let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
-        let tx = (seg.x + (seg.w - tw) / 2.0).round();
-        ui_text_small(frame, app, tx, seg, text, color, clip);
-        let hit = seg.intersect(clip);
-        if hit.h > 0.0 && hit.w > 0.0 {
-            app.settings.hits.push((hit, Hit::CursorStyle(style)));
-        }
-    }
-}
-
-fn draw_terminal_backend_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-    let hc_label = if app.hc_available {
-        "herdr-core"
-    } else {
-        "herdr-core (未安装)"
-    };
-    let choices = [
-        (TerminalBackend::Local, "内置 PTY", 72.0f32),
-        (
-            TerminalBackend::HerdrCore,
-            hc_label,
-            if app.hc_available { 88.0 } else { 132.0 },
-        ),
-    ];
-    let track_w: f32 = choices.iter().map(|(_, _, sw)| *sw).sum::<f32>() + SEGMENT_SPACING * 2.0;
-    let track = Rect::new(
-        row.right() - SETTINGS_INSET - track_w,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        track_w,
-        SETTINGS_CONTROL_H,
-    );
-    draw_label_with_reset(
-        app,
-        frame,
-        row,
-        "终端后端",
-        Some(SettingKey::TerminalBackend),
-        track.x,
-        clip,
-    );
-    let current = app.hc_config.backend;
-    let seg_at = |i: usize| {
-        let offset: f32 = choices[..i].iter().map(|(_, _, sw)| *sw).sum();
-        Rect::new(
-            track.x + SEGMENT_SPACING + offset,
-            track.y + SEGMENT_SPACING,
-            choices[i].2,
-            track.h - SEGMENT_SPACING * 2.0,
-        )
-    };
-    let active_idx = choices.iter().position(|(c, _, _)| *c == current);
-    controls::segment_track(
-        frame,
-        p,
-        track,
-        p.group_bg,
-        active_idx.map(seg_at),
-        clip,
-    );
-    for (i, (choice, text, _)) in choices.into_iter().enumerate() {
-        let seg = seg_at(i);
-        let selected = current == choice;
-        let hovered = app.settings.hover == Some(Hit::TerminalBackend(choice));
-        if hovered && !selected {
-            frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
-        }
-        let color = if selected || hovered {
-            p.text
-        } else {
-            p.text_muted
-        };
-        let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
-        let tx = (seg.x + (seg.w - tw) / 2.0).round();
-        ui_text_small(frame, app, tx, seg, text, color, clip);
-        let hit = seg.intersect(clip);
-        if hit.h > 0.0 && hit.w > 0.0 {
-            app.settings.hits.push((hit, Hit::TerminalBackend(choice)));
-        }
-    }
-}
-
-fn draw_scrollback_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let lines = app.config.terminal_scrollback.unwrap_or(10_000);
-    draw_stepper_row(
-        app,
-        frame,
-        row,
-        "回滚行数",
-        Some(SettingKey::Scrollback),
-        &format!("{lines}"),
-        lines <= 1_000,
-        lines >= 100_000,
-        Hit::Scrollback(false),
-        Hit::Scrollback(true),
-        clip,
-    );
-}
-
-fn draw_contrast_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let contrast = app.config.terminal_minimum_contrast.unwrap_or(3.0);
-    draw_stepper_row(
-        app,
-        frame,
-        row,
-        "最低对比度",
-        Some(SettingKey::Contrast),
-        &format!("{contrast:.1}"),
-        contrast <= 0.0,
-        contrast >= 7.0,
-        Hit::Contrast(false),
-        Hit::Contrast(true),
-        clip,
-    );
 }
 
 /// 快捷键页（采用 Winc 分组 + 圆角按键帽 `CHIP_H` 样式）。
@@ -1500,7 +1404,7 @@ fn draw_about_page(
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
     ui_text(frame, app, r0.x + SETTINGS_INSET, r0, "架构", p.text, clip);
-    let arch_label = "独立纯本地终端（复用 Winc 终端引擎与主题）";
+    let arch_label = "本地 PTY / herdr-core 双后端（复用 Winc 终端引擎与主题）";
     let aw = frame.measure(Font::ui(app.fonts.ui), arch_label);
     ui_text(
         frame,
@@ -1519,6 +1423,7 @@ fn draw_about_page(
         ("事件驱动等待", "tinc wait 与 send --wait（阻塞保护）"),
         ("跳转与桥接", "⌘⇧. 跳至待处理终端，tinc hooks / skill 集成"),
         ("高清图片预览", "tinc preview 与 ⌘+点击图片，支持缩放与复制"),
+        ("Herdr 集成", "可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH"),
     ];
     let ai_group = Rect::new(x, ai_y, w, SETTINGS_ROW * ai_rows.len() as f32);
     frame.rect_clipped(ai_group, RADIUS_CARD, p.group_bg, clip);
@@ -1540,20 +1445,6 @@ fn draw_about_page(
         );
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let y = ai_group.bottom() + SETTINGS_GROUP_GAP;
-        let y = draw_heading(app, frame, x, y, w, "系统集成", clip);
-        let g = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
-        frame.rect_clipped(g, RADIUS_CARD, p.group_bg, clip);
-        let r0 = Rect::new(x, y, w, SETTINGS_ROW);
-        draw_default_terminal_row(app, frame, r0, clip);
-        draw_separator(frame, p, x, r0.bottom(), w, clip);
-        let r1 = Rect::new(x, r0.bottom(), w, SETTINGS_ROW);
-        draw_shell_command_row(app, frame, r1, clip);
-        return g.bottom();
-    }
-    #[cfg(not(target_os = "macos"))]
     ai_group.bottom()
 }
 
@@ -1760,7 +1651,7 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
     out
 }
 
-/// 左侧搜索框有文字时，跨页面过滤并按所属页面分组展示匹配的设置项（对齐 Winc）。
+/// 左侧搜索框有文字时，跨页面过滤并按所属页面分组展示匹配的设置项（由 `ALL_SETTINGS` 统一驱动）。
 fn draw_search_results(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -1772,43 +1663,24 @@ fn draw_search_results(
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let q = app.settings.search.text().trim().to_lowercase();
-    let all: [(Page, &str, &str, SettingKey); 23] = [
-        (Page::Appearance, "模式", "appearance theme dark light auto 外观 浅色 深色 跟随系统", SettingKey::ThemeMode),
-        (Page::Appearance, "缩放", "zoom scale 界面 缩放 比例", SettingKey::Zoom),
-        (Page::Appearance, "字体", "ui font family appearance 界面 字体 后备", SettingKey::UiFont),
-        (Page::Appearance, "字号", "ui font size appearance 界面 字体 大小 字号", SettingKey::UiSize),
-        (Page::Appearance, "字重", "ui font weight appearance 界面 字体 粗细 字重", SettingKey::UiFontWeight),
-        (Page::Terminal, t!("settings-terminal-font"), "terminal font family mono 终端 字体 等宽 后备", SettingKey::TermFont),
-        (Page::Terminal, t!("settings-terminal-size"), "font size terminal 终端 字体 大小 字号", SettingKey::TermSize),
-        (Page::Terminal, t!("settings-terminal-font-weight"), "terminal font weight 终端 字体 粗细 字重", SettingKey::TermFontWeight),
-        (Page::Terminal, "光标样式", "cursor style block line underline 形状 方块 竖线 下划线", SettingKey::CursorStyle),
-        (Page::Terminal, "光标闪烁", "cursor blinking 闪烁", SettingKey::CursorBlinking),
-        (Page::Terminal, "回滚行数", "scrollback history 缓冲 历史 回滚", SettingKey::Scrollback),
-        (Page::Terminal, "最低对比度", "contrast minimum 保护 对比度 可读性", SettingKey::Contrast),
-        (Page::Terminal, "粗体显示为亮色", "bold bright ansi 粗体 亮色", SettingKey::BoldBright),
-        (Page::Terminal, t!("settings-terminal-shell"), "shell zsh bash fish 默认 shell 终端", SettingKey::DefaultShell),
-        (Page::Terminal, t!("settings-terminal-start-folder"), "start folder cwd directory 启动 目录 工作目录", SettingKey::StartFolder),
-        (Page::Terminal, t!("settings-terminal-option-as-meta"), "option alt meta key esc 键 左侧 右侧", SettingKey::OptionAsMeta),
-        (Page::Terminal, t!("settings-terminal-right-click"), "right click menu copy paste 右键 菜单 复制 粘贴", SettingKey::RightClick),
-        (Page::Terminal, "选中时复制", "copy select clipboard 选中即复制 复制 剪贴板", SettingKey::CopyOnSelect),
-        (Page::Terminal, "Shell 集成", "shell integration block 命令块 目录", SettingKey::ShellIntegration),
-        (Page::Terminal, "Tinc 提示符", "prompt 内置 提示符", SettingKey::Prompt),
-        (Page::Terminal, "关闭前确认", "confirm close 关闭 确认", SettingKey::ConfirmClose),
-        (Page::Terminal, "终端后端", "backend herdr core hc pty 后端 保活 远程", SettingKey::TerminalBackend),
-        (Page::Terminal, "在 Herdr App 中显示", "herdr space app sync 同步 显示", SettingKey::HcShowInHerdr),
-    ];
-    let matches = |label: &str, kw: &str, key: SettingKey| -> bool {
-        label.to_lowercase().contains(&q)
-            || kw.contains(&q)
-            || setting_desc(key).is_some_and(|d| d.to_lowercase().contains(&q))
+    let matches = |key: SettingKey| -> bool {
+        let spec = key.spec();
+        spec.title.to_lowercase().contains(&q)
+            || spec.keywords.contains(&q)
+            || spec.desc.is_some_and(|d| d.to_lowercase().contains(&q))
     };
 
     let mut drew_any = false;
-    for page in [Page::Appearance, Page::Terminal] {
-        let keys: Vec<SettingKey> = all
+    for page in [Page::Appearance, Page::Terminal, Page::Integration] {
+        let keys: Vec<SettingKey> = ALL_SETTINGS
             .into_iter()
-            .filter(|&(pg, label, kw, key)| pg == page && matches(label, kw, key))
-            .map(|(_, _, _, key)| key)
+            .filter(|&key| {
+                #[cfg(not(target_os = "macos"))]
+                if key == SettingKey::OptionAsMeta {
+                    return false;
+                }
+                key.spec().page == page && matches(key)
+            })
             .collect();
         if keys.is_empty() {
             continue;
