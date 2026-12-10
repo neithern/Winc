@@ -53,8 +53,7 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc capture [--pane <id>] [--lines <n>] [--json]
                                       抓取指定窗格最近的屏幕与回滚文本
   tinc focus --pane <id>              切换到并聚焦指定窗格
-  tinc preview [--pane <id>] [--title <t>] [--close] <file...>
-                                      在 Tinc 高清浮层中预览本地图片（支持 - 从 stdin 读取）
+  tinc preview <file...>              使用系统默认看图软件打开本地图片（支持 - 从 stdin 读取）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
   tinc hooks [--install-claude | --print-claude]
                                       生成或安装 Claude Code Hooks → OSC 7501 桥接脚本
@@ -473,8 +472,9 @@ fn cmd_preview(args: &[String]) -> ExitCode {
                 eprintln!("tinc preview: 标准输入为空");
                 return ExitCode::FAILURE;
             }
+            let ext = sniff_image_ext(&buf);
             let tmp = std::env::temp_dir().join(format!(
-                "tinc-preview-{}-{idx}.img",
+                "tinc-preview-{}-{idx}.{ext}",
                 std::process::id()
             ));
             if let Err(err) = std::fs::write(&tmp, &buf) {
@@ -517,6 +517,25 @@ fn cmd_preview(args: &[String]) -> ExitCode {
             eprintln!("tinc preview: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// 根据文件头魔数推断临时图片扩展名，确保系统默认看图软件可正常识别。
+fn sniff_image_ext(buf: &[u8]) -> &'static str {
+    if buf.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if buf.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpg"
+    } else if buf.starts_with(b"GIF87a") || buf.starts_with(b"GIF89a") {
+        "gif"
+    } else if buf.len() >= 12 && &buf[..4] == b"RIFF" && &buf[8..12] == b"WEBP" {
+        "webp"
+    } else if buf.starts_with(b"BM") {
+        "bmp"
+    } else if buf.starts_with(b"II*\0") || buf.starts_with(b"MM\0*") {
+        "tiff"
+    } else {
+        "png"
     }
 }
 
@@ -761,7 +780,7 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 - `tinc wait --pane <id> --until done --timeout 120000` — Event-driven wait until a pane finishes, blocks, errors, or becomes idle (no polling needed).
 - `tinc capture --pane <id> --lines 200` — Read the recent output of a pane without asking the user to copy/paste.
 - `tinc focus --pane <id>` — Focus a pane in Tinc.
-- `tinc preview [--title "<text>"] <file...>` — Open one or more local images (charts, screenshots, diagrams) in Tinc's high-resolution Lightbox overlay (supports `-` from stdin and `--close`).
+- `tinc preview <file...>` — Open one or more local images (charts, screenshots, diagrams) with the system default image viewer (supports `-` from stdin).
 - `tinc hooks --install-claude` — Install the Claude Code Hooks → OSC 7501 bridge.
 
 ## Reporting Program Status (OSC 7501)

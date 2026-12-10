@@ -426,38 +426,17 @@ impl TincShell {
                 let _ = reply.send(resp);
             }
             IpcRequest::Preview {
-                pane,
                 paths,
-                title,
                 close,
+                ..
             } => {
-                if self.windows.is_empty() {
-                    if close {
-                        let _ = reply.send(r#"{"ok":true,"closed":true}"#.to_owned());
-                        return;
-                    }
-                    self.spawn_window(event_loop);
-                }
-                let target = if let Some(id) = pane {
-                    self.windows
-                        .iter_mut()
-                        .find(|s| s.app.ipc_has_pane(id))
-                        .map(|s| &mut s.app)
-                } else {
-                    self.target_window_mut()
-                };
-                let Some(app) = target else {
-                    let _ = reply.send(crate::ipc::json_error("无可用窗口"));
-                    return;
-                };
                 if close {
-                    app.close_preview();
                     let _ = reply.send(r#"{"ok":true,"closed":true}"#.to_owned());
                 } else {
                     let resolved: Vec<std::path::PathBuf> =
                         paths.into_iter().map(std::path::PathBuf::from).collect();
                     let count = resolved.len();
-                    app.open_preview(resolved, title);
+                    crate::app::open_paths_with_system(&resolved);
                     let _ = reply.send(format!(r#"{{"ok":true,"count":{count}}}"#));
                 }
             }

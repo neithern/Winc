@@ -1020,7 +1020,7 @@ fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
         } else {
             "Ctrl+点击打开"
         };
-        draw_tip_card(app, frame, anchor, &link.uri, Some(hint), 1.0);
+        draw_tip_card(app, frame, anchor, &link.label, Some(hint), 1.0);
         return;
     }
     if let Some((rect, label, shortcut, at)) = app.tooltip.leaving {

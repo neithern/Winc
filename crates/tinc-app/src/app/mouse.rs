@@ -102,18 +102,6 @@ impl TincApp {
             } else {
                 CursorIcon::Default
             }
-        } else if let Some(preview) = &self.preview {
-            if preview.dragging {
-                CursorIcon::Grabbing
-            } else {
-                match preview.hover {
-                    Some(preview::PreviewHit::Canvas) if preview.zoom > 1.0 => CursorIcon::Grab,
-                    Some(preview::PreviewHit::Canvas | preview::PreviewHit::Card) | None => {
-                        CursorIcon::Default
-                    }
-                    Some(_) => CursorIcon::Pointer,
-                }
-            }
         } else if self.settings.open {
             match self.settings.hover {
                 Some(settings::Hit::Search) => CursorIcon::Text,
@@ -145,22 +133,6 @@ impl TincApp {
             let hit = confirm.hit_at(x, y);
             if hit != confirm.hover {
                 confirm.hover = hit;
-                self.update_cursor_icon();
-                self.request_redraw();
-            }
-            return;
-        }
-        if let Some(preview) = &mut self.preview {
-            if preview.dragging {
-                let dx = x - preview.drag_origin.0;
-                let dy = y - preview.drag_origin.1;
-                preview.pan = (preview.pan_origin.0 + dx, preview.pan_origin.1 + dy);
-                self.request_redraw();
-                return;
-            }
-            let hit = preview.hit_at(x, y);
-            if hit != preview.hover {
-                preview.hover = hit;
                 self.update_cursor_icon();
                 self.request_redraw();
             }
@@ -315,79 +287,6 @@ impl TincApp {
                     Some(ConfirmHit::Confirm) => self.accept_confirm(),
                     Some(ConfirmHit::Cancel) => self.dismiss_confirm(),
                     None => {}
-                }
-            }
-            return;
-        }
-        if self.preview.is_some() {
-            if state == ElementState::Released {
-                if let Some(preview) = &mut self.preview
-                    && preview.dragging
-                {
-                    preview.dragging = false;
-                    self.update_cursor_icon();
-                    self.request_redraw();
-                }
-                return;
-            }
-            if button == MouseButton::Left {
-                let hit = self.preview.as_ref().and_then(|p| p.hit_at(x, y));
-                match hit {
-                    Some(preview::PreviewHit::Close | preview::PreviewHit::Backdrop) => {
-                        self.close_preview();
-                    }
-                    Some(preview::PreviewHit::Prev) => {
-                        if let Some(preview) = &mut self.preview {
-                            preview.step(-1);
-                            self.request_redraw();
-                        }
-                    }
-                    Some(preview::PreviewHit::Next) => {
-                        if let Some(preview) = &mut self.preview {
-                            preview.step(1);
-                            self.request_redraw();
-                        }
-                    }
-                    Some(preview::PreviewHit::ZoomOut) => {
-                        if let Some(preview) = &mut self.preview {
-                            preview.zoom_by(0.8);
-                            self.request_redraw();
-                        }
-                    }
-                    Some(preview::PreviewHit::ZoomReset) => {
-                        if let Some(preview) = &mut self.preview {
-                            preview.reset_view();
-                            self.request_redraw();
-                        }
-                    }
-                    Some(preview::PreviewHit::ZoomIn) => {
-                        if let Some(preview) = &mut self.preview {
-                            preview.zoom_by(1.25);
-                            self.request_redraw();
-                        }
-                    }
-                    Some(preview::PreviewHit::CopyImage) => {
-                        if let Some(preview) = &mut self.preview {
-                            preview.copy_to_clipboard();
-                            self.request_redraw();
-                        }
-                    }
-                    Some(preview::PreviewHit::RevealFinder) => {
-                        if let Some(preview) = &self.preview {
-                            preview.reveal_in_finder();
-                        }
-                    }
-                    Some(preview::PreviewHit::Canvas) => {
-                        if let Some(preview) = &mut self.preview
-                            && preview.zoom > 1.0
-                        {
-                            preview.dragging = true;
-                            preview.drag_origin = (x, y);
-                            preview.pan_origin = preview.pan;
-                            self.update_cursor_icon();
-                        }
-                    }
-                    Some(preview::PreviewHit::Card) | None => {}
                 }
             }
             return;
@@ -665,18 +564,9 @@ impl TincApp {
                 self.request_redraw();
                 return;
             }
-            // 按住 ⌘ 点击 OSC 8、纯文本链接或本地图片路径：图片在 Tinc 内置浮层预览，其他链接由系统打开。
+            // 按住 ⌘ 点击 OSC 8、纯文本网址或本地文件/目录路径。
             if let Some(link) = self.link_at(x, y) {
-                if let Some(path) = link.uri.strip_prefix("tinc-preview://") {
-                    self.open_preview(vec![PathBuf::from(path)], None);
-                } else if let Some(path) = link.uri.strip_prefix("file://")
-                    && preview::is_image_path(Path::new(path))
-                    && Path::new(path).is_file()
-                {
-                    self.open_preview(vec![PathBuf::from(path)], None);
-                } else {
-                    open_url(&link.uri);
-                }
+                self.open_hovered_link(link);
                 return;
             }
             // 点击右侧滚动条轨道或滑块：开始拖动。
@@ -806,19 +696,6 @@ impl TincApp {
     /// 处理滚轮事件（设置页滚动、标签栏横向滚动、备用屏鼠标/方向键上报或终端平滑回滚）。
     pub fn on_wheel(&mut self, delta: MouseScrollDelta) {
         if self.confirm.is_some() {
-            return;
-        }
-        if let Some(preview) = &mut self.preview {
-            let dy = match delta {
-                MouseScrollDelta::LineDelta(_, y) => y * 0.15,
-                MouseScrollDelta::PixelDelta(pos) => (pos.y as f32) * 0.004,
-            };
-            if dy.abs() > 1e-4 {
-                let factor = (1.0 + dy).clamp(0.75, 1.35);
-                preview.zoom_by(factor);
-                self.update_cursor_icon();
-                self.request_redraw();
-            }
             return;
         }
         if self.settings.open {
