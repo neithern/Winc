@@ -185,6 +185,12 @@ const REQUEST_LINES: u64 = 10_000;
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 /// 查找条宽度（逻辑像素）。
 const FIND_W: f32 = 360.0;
+/// 首次查找的时间片预算（3 ms，保证按键输入零卡顿）。
+const FIRST_FIND_SLICE: Duration = Duration::from_millis(3);
+/// 后续每帧增量查找的时间片预算（8 ms）。
+const FIND_SLICE: Duration = Duration::from_millis(8);
+/// 终端新输出触发查找刷新的防抖间隔（250 ms）。
+const FIND_REFRESH: Duration = Duration::from_millis(250);
 /// 光标闪烁半周期（与 Winc 一致）。
 const BLINK: Duration = Duration::from_millis(530);
 /// 窗口大小或位置变化后延迟记录的时长（与 Winc `FRAME_SETTLE` 一致，避开 macOS 缩放动画中间帧）。
@@ -338,6 +344,10 @@ pub(crate) struct TermFind {
     pub invalid: bool,
     pub matches: Vec<(Point, Point)>,
     pub current: Option<usize>,
+    pub matcher: Option<TextSearch>,
+    pub scan: Option<u64>,
+    pub stale: bool,
+    pub refreshed: Option<Instant>,
 }
 
 /// 字体度量缓存。
@@ -788,6 +798,34 @@ impl TincApp {
         Some(at)
     }
 
+    /// 统一变更焦点并核对输入框状态，避免焦点与打开的输入框失步（对齐 Winc `a0dc982f`）。
+    pub(crate) fn set_focus(&mut self, focus: Focus) {
+        if self.focus != focus {
+            self.focus = focus;
+            self.ime.field_preedit.clear();
+        }
+        self.settle_focus();
+    }
+
+    /// 核对焦点与输入框的一致性：焦点移走时收尾标签改名框，输入框已关闭时把焦点交还终端。
+    pub(crate) fn settle_focus(&mut self) {
+        if self.rename.is_some() && self.focus != Focus::Rename {
+            self.finish_rename(true);
+        }
+        if self.focus == Focus::Rename && self.rename.is_none() {
+            self.focus = Focus::Terminal;
+            self.ime.field_preedit.clear();
+        }
+        if self.focus == Focus::Find && self.find.is_none() {
+            self.focus = Focus::Terminal;
+            self.ime.field_preedit.clear();
+        }
+        if self.focus == Focus::SettingsSearch && !self.settings.open {
+            self.focus = Focus::Terminal;
+            self.ime.field_preedit.clear();
+        }
+    }
+
     /// 重置光标闪烁周期，使光标立即可见。
     fn reset_blink(&mut self) {
         self.blink.visible = true;
@@ -967,6 +1005,12 @@ impl TincApp {
     }
 
     /// 启停 macOS `CADisplayLink`（无变动时自动暂停）。
+    fn is_minimized(&self) -> bool {
+        self.window
+            .as_ref()
+            .is_some_and(|w| w.is_minimized() == Some(true))
+    }
+
     fn set_display_link_running(&mut self, running: bool) {
         #[cfg(target_os = "macos")]
         if self.display_link_running != running {
@@ -1054,6 +1098,9 @@ impl TincApp {
 
     /// 窗口尺寸变化处理。
     pub fn on_resized(&mut self) {
+        if self.is_minimized() {
+            self.set_display_link_running(false);
+        }
         self.window_frame_changed();
         self.place_traffic_lights();
         if let Some(renderer) = &mut self.renderer {
@@ -1173,6 +1220,12 @@ impl TincApp {
                         tab.set_blocks(blocks);
                     }
                     tab.credit_due = true;
+                }
+                if let Some(find) = &mut self.find
+                    && find.tab == id
+                    && find.matcher.is_some()
+                {
+                    find.stale = true;
                 }
                 if active {
                     self.fetch_missing_history();
@@ -1850,9 +1903,7 @@ impl TincApp {
         }
         if self.rename.as_ref().is_some_and(|(tid, _)| *tid == id) {
             self.rename = None;
-            if self.focus == Focus::Rename {
-                self.focus = Focus::Terminal;
-            }
+            self.settle_focus();
         }
         if self.tabs.is_empty() && self.pending_spawns.is_empty() {
             self.client = None;
@@ -1937,7 +1988,7 @@ impl TincApp {
         field.select_all();
         self.rename = Some((tab.id, field));
         self.ime.field_preedit.clear();
-        self.focus = Focus::Rename;
+        self.set_focus(Focus::Rename);
         self.reset_blink();
         self.request_redraw();
     }
@@ -1979,6 +2030,10 @@ impl TincApp {
                 invalid: false,
                 matches: Vec::new(),
                 current: None,
+                matcher: None,
+                scan: None,
+                stale: false,
+                refreshed: None,
             });
             if !loaded {
                 self.request_history(id, history, ReqKind::Find);
@@ -1988,7 +2043,7 @@ impl TincApp {
             find.field.select_all();
         }
         self.ime.field_preedit.clear();
-        self.focus = Focus::Find;
+        self.set_focus(Focus::Find);
         self.reset_blink();
         self.recompute_find();
         self.request_redraw();
@@ -1999,14 +2054,19 @@ impl TincApp {
         self.find = None;
         self.ime.field_preedit.clear();
         self.requests.retain(|r| r.2 != ReqKind::Find);
-        if self.focus == Focus::Find {
-            self.focus = Focus::Terminal;
-        }
+        self.settle_focus();
         self.request_redraw();
     }
 
-    /// 重新计算查找条的全部匹配。
+    /// 重新计算查找条的全部匹配（先跑 3ms 初始时间片，剩余部分在后续帧增量扫描）。
     fn recompute_find(&mut self) {
+        self.restart_find();
+        if self.continue_find(FIRST_FIND_SLICE) {
+            self.request_redraw();
+        }
+    }
+
+    fn restart_find(&mut self) {
         let Some(find) = &mut self.find else {
             return;
         };
@@ -2014,35 +2074,88 @@ impl TincApp {
         find.matches.clear();
         find.current = None;
         find.invalid = false;
+        find.matcher = None;
+        find.scan = None;
+        find.stale = false;
+        find.refreshed = None;
         if query.is_empty() {
             return;
         }
-        let matcher = match TextSearch::new(
+        match TextSearch::new(
             query,
             find.case_sensitive,
             find.whole_word,
             find.regex,
         ) {
-            Ok(m) => m,
+            Ok(m) => {
+                find.matcher = Some(m);
+                find.scan = self
+                    .tabs
+                    .iter()
+                    .flat_map(|t| t.panes())
+                    .find(|p| p.id == find.tab)
+                    .map(|p| p.history.0);
+            }
             Err(_) => {
                 find.invalid = true;
-                return;
             }
+        }
+    }
+
+    fn continue_find(&mut self, budget: Duration) -> bool {
+        let Some(find) = &self.find else {
+            return false;
         };
+        if find.scan.is_none() || find.matcher.is_none() {
+            return false;
+        }
+        let tab_id = find.tab;
         let Some(tab) = self
             .tabs
             .iter()
             .flat_map(|t| t.panes())
-            .find(|p| p.id == find.tab)
+            .find(|p| p.id == tab_id)
         else {
-            return;
+            if let Some(f) = &mut self.find {
+                f.scan = None;
+            }
+            return false;
         };
-        for (start, chunk) in &find.chunks {
-            for (offset, (text, _)) in chunk.iter().enumerate() {
-                let line = start + offset as u64;
-                if line < tab.history.0 || line >= tab.history.1 {
-                    continue;
-                }
+        let hist_start = tab.history.0;
+        let hist_end = tab.history.1;
+        let total_end = hist_end + tab.rows.len() as u64;
+
+        let find = self.find.as_mut().expect("checked above");
+        let Some(matcher) = &find.matcher else {
+            find.scan = None;
+            return false;
+        };
+        let mut cursor = find.scan.unwrap_or(hist_start).max(hist_start);
+        let start_time = Instant::now();
+        let prev_len = find.matches.len();
+
+        while cursor < hist_end {
+            let next_chunk = find
+                .chunks
+                .iter()
+                .filter(|(s, c)| !c.is_empty() && *s + c.len() as u64 > cursor)
+                .min_by_key(|(s, _)| *s);
+            let Some(&(c_start, ref chunk)) = next_chunk else {
+                cursor = hist_end;
+                break;
+            };
+            if cursor < c_start {
+                cursor = c_start;
+            }
+            if cursor >= hist_end {
+                cursor = hist_end;
+                break;
+            }
+            let end_in_chunk = (hist_end - c_start).min(chunk.len() as u64) as usize;
+            let mut idx = (cursor - c_start) as usize;
+            while idx < end_in_chunk {
+                let line = c_start + idx as u64;
+                let text = &chunk[idx].0;
                 for (a, b) in matcher.find_all(text) {
                     find.matches.push((
                         Point {
@@ -2055,28 +2168,68 @@ impl TincApp {
                         },
                     ));
                 }
+                idx += 1;
+                cursor = line + 1;
+                if idx & 63 == 0 && start_time.elapsed() >= budget {
+                    find.scan = Some(cursor);
+                    return true;
+                }
             }
         }
-        for (r, row) in tab.rows.iter().enumerate() {
-            let line = tab.history.1 + r as u64;
+
+        while cursor < total_end {
+            let r = (cursor - hist_end) as usize;
+            let Some(row) = tab.rows.get(r) else {
+                break;
+            };
             let text = logical_text(row);
             for (a, b) in matcher.find_all(text) {
                 find.matches.push((
                     Point {
-                        line,
+                        line: cursor,
                         col: col_at(text, a),
                     },
                     Point {
-                        line,
+                        line: cursor,
                         col: col_at(text, b),
                     },
                 ));
             }
+            cursor += 1;
+            if r & 63 == 63 && start_time.elapsed() >= budget {
+                find.scan = Some(cursor);
+                return true;
+            }
         }
-        if !find.matches.is_empty() {
+
+        find.scan = None;
+        let should_reveal = find.current.is_none() && !find.matches.is_empty();
+        if should_reveal {
             find.current = Some(find.matches.len() - 1);
+        }
+        let changed = find.matches.len() != prev_len || should_reveal;
+        if should_reveal {
             self.reveal_find_match();
         }
+        changed
+    }
+
+    fn find_tick(&mut self) -> bool {
+        let Some(find) = &mut self.find else {
+            return false;
+        };
+        if find.scan.is_some() {
+            self.continue_find(FIND_SLICE);
+            return self.find.as_ref().is_some_and(|f| f.scan.is_some());
+        }
+        if find.stale && find.refreshed.is_none_or(|t| t.elapsed() >= FIND_REFRESH) {
+            find.stale = false;
+            find.refreshed = Some(Instant::now());
+            self.restart_find();
+            self.continue_find(FIND_SLICE);
+            return self.find.as_ref().is_some_and(|f| f.scan.is_some());
+        }
+        false
     }
 
     /// 切换上一处（`older`）或下一处匹配。
@@ -2937,6 +3090,13 @@ impl TincApp {
 
     /// 绘制当前帧（委托 `crate::view::draw`）。
     pub fn redraw(&mut self) {
+        if self.is_minimized() {
+            self.set_display_link_running(false);
+            self.dirty = false;
+            self.pty_redraw_at = None;
+            self.pty_pending_redraw = false;
+            return;
+        }
         #[cfg(target_os = "macos")]
         if self.display_link_running
             && !self.dirty
@@ -2958,6 +3118,9 @@ impl TincApp {
         self.dirty = false;
         self.pty_redraw_at = None;
         self.last_draw = Some(frame_start);
+        if self.find_tick() {
+            self.request_redraw();
+        }
         let Some(mut renderer) = self.renderer.take() else {
             return;
         };
@@ -3128,8 +3291,24 @@ impl TincApp {
                 }
             }
         }
+        let minimized = self.is_minimized();
+        if minimized {
+            run_display_link = false;
+        }
         if use_display_link {
             self.set_display_link_running(run_display_link);
+        }
+
+        if let Some(find) = &self.find
+            && find.scan.is_none()
+            && find.stale
+        {
+            let at = find.refreshed.map_or(now, |t| t + FIND_REFRESH);
+            if now >= at {
+                redraw = true;
+            } else {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
         }
 
         for tab in &mut self.tabs {
@@ -3153,10 +3332,6 @@ impl TincApp {
             }
         }
 
-        let minimized = self
-            .window
-            .as_ref()
-            .is_some_and(|w| w.is_minimized() == Some(true));
         let needs_blink = self.focused
             && !minimized
             && match self.focus {
