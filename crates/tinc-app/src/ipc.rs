@@ -191,7 +191,7 @@ pub fn start_server(
     let listener = UnixListener::bind(&path).ok()?;
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
     let _ = SOCKET_PATH.set(path.clone());
-    let _ = std::fs::write(pointer_path(), path.to_string_lossy().as_bytes());
+    let _ = crate::paths::write_atomic(&pointer_path(), &path.to_string_lossy(), true);
 
     let dispatch = std::sync::Arc::new(dispatch);
     std::thread::Builder::new()

@@ -715,7 +715,7 @@ impl TincPrefs {
             "{{\n  \"clickToMoveCursor\": {}\n}}\n",
             self.click_to_move_cursor
         );
-        let _ = std::fs::write(&path, out);
+        let _ = crate::paths::write_atomic(&path, &out, false);
     }
 }
 

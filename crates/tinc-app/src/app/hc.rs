@@ -136,7 +136,7 @@ impl HcConfig {
             out.push('\n');
         }
         out.push_str("}\n");
-        let _ = std::fs::write(&path, out);
+        let _ = crate::paths::write_atomic(&path, &out, true);
     }
 }
 
