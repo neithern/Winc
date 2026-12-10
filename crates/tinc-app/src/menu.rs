@@ -85,6 +85,16 @@ pub enum MenuCommand {
     StartFolderDefault,
     /// 弹出系统目录选择器以设置终端启动目录。
     StartFolderChoose,
+    /// 弹出可附加的运行中 `herdr-core` 终端列表菜单。
+    AttachHcMenu,
+    /// 附加到最近一次列表缓存中指定下标的 `herdr-core` 终端。
+    AttachHcTerminal(usize),
+    /// 复制指定下标标签当前窗格的 `herdr-core` 终端地址。
+    CopyHcAddress(usize),
+    /// 弹出已配置的远程 `herdr-core` 机器列表菜单。
+    RemoteHcMachinesMenu,
+    /// 在最近一次远程机器列表缓存中指定下标的机器上新建终端。
+    NewHcTabOnMachine(usize),
 }
 
 const RENAME_BASE: isize = 10_000;
@@ -98,6 +108,9 @@ const UI_FONT_BASE: isize = 400_000;
 const UI_FALLBACK_FONT_BASE: isize = 500_000;
 const TERM_FONT_BASE: isize = 600_000;
 const TERM_FALLBACK_FONT_BASE: isize = 700_000;
+const ATTACH_HC_BASE: isize = 800_000;
+const COPY_HC_ADDR_BASE: isize = 900_000;
+const REMOTE_HC_MACHINE_BASE: isize = 1_000_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -133,6 +146,8 @@ impl MenuCommand {
             Self::DefaultShellSystem => 28,
             Self::StartFolderDefault => 29,
             Self::StartFolderChoose => 30,
+            Self::AttachHcMenu => 31,
+            Self::RemoteHcMachinesMenu => 32,
             Self::RenameTab(i) => RENAME_BASE + i as isize,
             Self::CloseTab(i) => CLOSE_BASE + i as isize,
             Self::NewTabWithShell(i) => SHELL_BASE + i as isize,
@@ -144,11 +159,25 @@ impl MenuCommand {
             Self::UiFallbackFont(i) => UI_FALLBACK_FONT_BASE + i as isize,
             Self::TermFont(i) => TERM_FONT_BASE + i as isize,
             Self::TermFallbackFont(i) => TERM_FALLBACK_FONT_BASE + i as isize,
+            Self::AttachHcTerminal(i) => ATTACH_HC_BASE + i as isize,
+            Self::CopyHcAddress(i) => COPY_HC_ADDR_BASE + i as isize,
+            Self::NewHcTabOnMachine(i) => REMOTE_HC_MACHINE_BASE + i as isize,
         }
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= REMOTE_HC_MACHINE_BASE {
+            return Some(Self::NewHcTabOnMachine(
+                (tag - REMOTE_HC_MACHINE_BASE) as usize,
+            ));
+        }
+        if tag >= COPY_HC_ADDR_BASE {
+            return Some(Self::CopyHcAddress((tag - COPY_HC_ADDR_BASE) as usize));
+        }
+        if tag >= ATTACH_HC_BASE {
+            return Some(Self::AttachHcTerminal((tag - ATTACH_HC_BASE) as usize));
+        }
         if tag >= TERM_FALLBACK_FONT_BASE {
             return Some(Self::TermFallbackFont(
                 (tag - TERM_FALLBACK_FONT_BASE) as usize,
@@ -215,6 +244,8 @@ impl MenuCommand {
             28 => Self::DefaultShellSystem,
             29 => Self::StartFolderDefault,
             30 => Self::StartFolderChoose,
+            31 => Self::AttachHcMenu,
+            32 => Self::RemoteHcMachinesMenu,
             _ => return None,
         })
     }
