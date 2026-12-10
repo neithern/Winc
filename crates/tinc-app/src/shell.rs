@@ -141,7 +141,7 @@ impl TincShell {
         }
     }
 
-    fn spawn_window(&mut self, event_loop: &ActiveEventLoop) {
+    fn spawn_window(&mut self, event_loop: &ActiveEventLoop) -> Option<u32> {
         let font_system = match &self.font_system {
             Some(fs) => fs.clone(),
             None => match FontSystem::new(&build_font_set(&self.config)) {
@@ -154,7 +154,7 @@ impl TincShell {
                     if self.windows.is_empty() {
                         event_loop.exit();
                     }
-                    return;
+                    return None;
                 }
             },
         };
@@ -230,12 +230,14 @@ impl TincShell {
                 app.attach_window(window);
                 self.windows.push(WindowSlot { key, app });
                 self.focused_key = Some(key);
+                Some(key)
             }
             Err(err) => {
                 eprintln!("tinc: 无法创建窗口：{err}");
                 if self.windows.is_empty() {
                     event_loop.exit();
                 }
+                None
             }
         }
     }
@@ -461,6 +463,17 @@ impl TincShell {
         }
     }
 
+    /// 取消最小化并将指定窗口带到前台聚焦（对齐 Winc `d832180b`）。
+    fn raise_window(&mut self, key: u32) {
+        self.focused_key = Some(key);
+        if let Some(slot) = self.windows.iter().find(|s| s.key == key)
+            && let Some(window) = &slot.app.window
+        {
+            window.set_minimized(false);
+            window.focus_window();
+        }
+    }
+
     fn jump_next_attention(&mut self) {
         if let Some(app) = self.target_window_mut()
             && app.jump_next_attention()
@@ -508,13 +521,19 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 }
             }
             TincEvent::NewWindow => {
-                self.spawn_window(event_loop);
+                if let Some(key) = self.spawn_window(event_loop) {
+                    self.raise_window(key);
+                }
             }
             TincEvent::ConfigChanged(key) => {
                 self.sync_config_from(key);
             }
             TincEvent::MenuCommand(cmd) => match cmd {
-                MenuCommand::NewWindow => self.spawn_window(event_loop),
+                MenuCommand::NewWindow => {
+                    if let Some(key) = self.spawn_window(event_loop) {
+                        self.raise_window(key);
+                    }
+                }
                 MenuCommand::NextAttention => self.jump_next_attention(),
                 other => {
                     if let Some(app) = self.target_window_mut() {
@@ -536,8 +555,14 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 if self.windows.is_empty() {
                     self.spawn_window(event_loop);
                 }
-                if let Some(app) = self.target_window_mut() {
-                    app.open_targets(&targets);
+                if let Some(key) = self
+                    .focused_key
+                    .or_else(|| self.windows.first().map(|s| s.key))
+                {
+                    if let Some(slot) = self.windows.iter_mut().find(|s| s.key == key) {
+                        slot.app.open_targets(&targets);
+                    }
+                    self.raise_window(key);
                 }
             }
             #[cfg(target_os = "macos")]
@@ -622,6 +647,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             _ => {}
         }
+        app.settle_focus();
         self.drop_closed(event_loop);
     }
 

@@ -512,7 +512,7 @@ impl TincApp {
         tab.cwd = cwd.into_bytes();
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
-        self.focus = Focus::Terminal;
+        self.set_focus(Focus::Terminal);
         self.hc_panes.insert(
             id,
             hc::HcPane {
@@ -617,7 +617,7 @@ impl TincApp {
         let tab = TermTab::new(id, size);
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
-        self.focus = Focus::Terminal;
+        self.set_focus(Focus::Terminal);
         self.hc_panes
             .insert(id, hc::HcPane::starting(hc::HcMode::Owned));
         hc::spawn_start(
@@ -646,7 +646,7 @@ impl TincApp {
         }
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
-        self.focus = Focus::Terminal;
+        self.set_focus(Focus::Terminal);
         let mut hp = hc::HcPane::starting(hc::HcMode::Owned);
         hp.fallback_ssh = Some(spec.ssh_args);
         self.hc_panes.insert(id, hp);
