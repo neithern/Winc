@@ -71,17 +71,76 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
         macos_icon(&picture, pixels)
     })?;
 
+    let (identity, is_dev_id) = resolve_sign_identity();
+    sign_item(&helper, &identity, is_dev_id)?;
+    sign_item(&app, &identity, is_dev_id)?;
     run(Command::new("codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&helper))?;
-    run(Command::new("codesign")
-        .args(["--force", "--sign", "-"])
+        .args(["--verify", "--strict", "--deep"])
         .arg(&app))?;
-    run(Command::new("codesign")
-        .args(["--verify", "--strict"])
-        .arg(&app))?;
+    if identity == "-" {
+        println!("已使用临时签名（ad-hoc）签名 Tinc.app");
+    } else {
+        println!("已使用证书签名 Tinc.app：{identity}");
+    }
 
     Ok((app, version.to_owned()))
+}
+
+/// 解析本次打包使用的签名身份：
+/// 1. 优先读取 `TINC_SIGN_IDENTITY` 环境变量（可设为 `-` 强制临时签名）；
+/// 2. 否则自动在钥匙串中查找有效代码签名证书（优先 `Developer ID Application`，其次 `Apple Development`）；
+/// 3. 未找到有效证书时回退为 `-`（ad-hoc 临时签名）。
+fn resolve_sign_identity() -> (String, bool) {
+    if let Ok(explicit) = std::env::var("TINC_SIGN_IDENTITY") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let is_dev_id = trimmed.contains("Developer ID Application");
+            return (trimmed.to_owned(), is_dev_id);
+        }
+    }
+    let Ok(output) = Command::new("security")
+        .args(["find-identity", "-v", "-p", "codesigning"])
+        .output()
+    else {
+        return ("-".to_owned(), false);
+    };
+    if !output.status.success() {
+        return ("-".to_owned(), false);
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut dev_id = None;
+    let mut apple_dev = None;
+    for line in stdout.lines() {
+        let Some(hash) = line
+            .split_whitespace()
+            .find(|tok| tok.len() == 40 && tok.bytes().all(|b| b.is_ascii_hexdigit()))
+        else {
+            continue;
+        };
+        if line.contains("\"Developer ID Application:") && dev_id.is_none() {
+            dev_id = Some(hash.to_owned());
+        } else if line.contains("\"Apple Development:") && apple_dev.is_none() {
+            apple_dev = Some(hash.to_owned());
+        }
+    }
+    if let Some(hash) = dev_id {
+        (hash, true)
+    } else if let Some(hash) = apple_dev {
+        (hash, false)
+    } else {
+        ("-".to_owned(), false)
+    }
+}
+
+/// 对单个可执行文件或 `.app` 包执行 `codesign`。
+fn sign_item(target: &Path, identity: &str, hardened_runtime: bool) -> Result<(), String> {
+    let mut cmd = Command::new("codesign");
+    cmd.args(["--force", "--sign", identity]);
+    if hardened_runtime {
+        cmd.args(["--options", "runtime", "--timestamp"]);
+    }
+    cmd.arg(target);
+    run(&mut cmd)
 }
 
 /// 构建 release 版 `Tinc.app` 并生成压缩的 `.dmg` 安装镜像，只在 macOS 上可用。
