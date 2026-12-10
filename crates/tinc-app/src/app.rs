@@ -476,6 +476,10 @@ pub struct TincApp {
     ipc_waiters: Vec<IpcWaiter>,
     /// Tinc 独立 `herdr-core` 后端配置（`hc.json`）。
     pub(crate) hc_config: hc::HcConfig,
+    /// Tinc 独立交互偏好（`prefs.json`）。
+    pub(crate) prefs: settings::TincPrefs,
+    /// 待确认的普通左键原地单击位置（用于松开时无拖动则移动命令行光标）。
+    pending_click_move: Option<Point>,
     /// 当前环境是否检测到可用的 `hc` 可执行文件。
     pub(crate) hc_available: bool,
     /// 由 `herdr-core` 托管的窗格旁路状态表（按窗格编号索引）。
@@ -605,6 +609,8 @@ impl TincApp {
             requests: Vec::new(),
             ipc_waiters: Vec::new(),
             hc_config,
+            prefs: settings::TincPrefs::load(),
+            pending_click_move: None,
             hc_available,
             hc_panes: HashMap::new(),
             hc_tx,
@@ -3843,6 +3849,79 @@ impl TincApp {
         }
     }
 
+    /// 将当前普通 Shell 命令行（含软折行多行命令）内的光标移动到点击位置 `point`。
+    ///
+    /// 在替代屏幕、进程已退出、程序已开启鼠标上报，或 OSC 133 显示命令正在运行/点击在命令行之前时跳过。
+    fn move_shell_cursor_to(&mut self, point: Point) -> bool {
+        let bytes = self.tabs.get(self.active).and_then(|tab| {
+            if tab.modes.has(Modes::ALT_SCREEN)
+                || tab.ended.is_some()
+                || input::wants_mouse(tab.modes)
+            {
+                return None;
+            }
+            let min_line = if let Some(last) = tab.blocks.last() {
+                if last.running() || point.line < last.command {
+                    return None;
+                }
+                last.command
+            } else {
+                0
+            };
+            let cursor_line = tab.history.1 + u64::from(tab.cursor.row);
+            let mut logical_start = cursor_line;
+            while logical_start > min_line
+                && tab.line(logical_start - 1).is_some_and(|l| l.wrapped)
+            {
+                logical_start -= 1;
+            }
+            let mut logical_end = cursor_line;
+            while tab.line(logical_end).is_some_and(|l| l.wrapped)
+                && tab.line(logical_end + 1).is_some()
+            {
+                logical_end += 1;
+            }
+            if point.line < logical_start || point.line > logical_end {
+                return None;
+            }
+            let (key, steps) = if point.line == cursor_line {
+                let line = tab.line(cursor_line)?;
+                input::cursor_steps(&line.text, usize::from(tab.cursor.col), point.col)
+            } else {
+                let offset = |target_line: u64, target_col: usize| -> Option<usize> {
+                    let mut chars = 0usize;
+                    for lno in logical_start..target_line {
+                        let line = tab.line(lno)?;
+                        chars += input::cursor_steps(&line.text, 0, usize::MAX).1;
+                    }
+                    let line = tab.line(target_line)?;
+                    chars += input::cursor_steps(&line.text, 0, target_col).1;
+                    Some(chars)
+                };
+                let from = offset(cursor_line, usize::from(tab.cursor.col))?;
+                let to = offset(point.line, point.col)?;
+                if to > from {
+                    (TermKey::Right, to - from)
+                } else {
+                    (TermKey::Left, from - to)
+                }
+            };
+            if steps == 0 {
+                return None;
+            }
+            let mut out = Vec::new();
+            for _ in 0..steps {
+                input::encode(key, Mods::default(), tab.modes, tab.keyboard, &mut out);
+            }
+            (!out.is_empty()).then_some(out)
+        });
+        let Some(bytes) = bytes else {
+            return false;
+        };
+        self.send_input(bytes);
+        true
+    }
+
     /// 处理键盘事件。
     pub fn on_key(&mut self, event: &KeyEvent) {
         if event.state != ElementState::Pressed {
@@ -4758,6 +4837,7 @@ impl TincApp {
                         hit,
                         &mut self.config,
                         &mut self.hc_config,
+                        &mut self.prefs,
                         &self.themes,
                     );
                     match effect {
@@ -4773,6 +4853,13 @@ impl TincApp {
                             }
                             self.hc_config.save();
                             self.hc_available = hc::is_available(&self.hc_config);
+                            self.request_redraw();
+                        }
+                        settings::HitEffect::PrefsChanged => {
+                            if self.focus == Focus::SettingsSearch {
+                                self.focus = Focus::Terminal;
+                            }
+                            self.prefs.save();
                             self.request_redraw();
                         }
                         settings::HitEffect::FocusSearch => {
@@ -4843,6 +4930,19 @@ impl TincApp {
             self.auto_scroll_at = None;
             match std::mem::replace(&mut self.drag, Drag::None) {
                 Drag::Select => {
+                    if let Some(point) = self.pending_click_move.take() {
+                        let is_plain_click = self.tabs.get(self.active).is_some_and(|tab| {
+                            tab.selection.as_ref().is_some_and(|sel| {
+                                sel.unit == Unit::Char && sel.anchor == point && sel.head == point
+                            })
+                        });
+                        if is_plain_click && self.move_shell_cursor_to(point) {
+                            if let Some(tab) = self.tabs.get_mut(self.active) {
+                                tab.selection = None;
+                            }
+                            self.request_redraw();
+                        }
+                    }
                     if self.config.terminal_copy_on_select == Some(true) {
                         self.copy_selection();
                     }
@@ -4861,6 +4961,7 @@ impl TincApp {
             return;
         }
 
+        self.pending_click_move = None;
         self.dismiss_tooltip();
         let now = Instant::now();
         let count = match self.last_click {
@@ -5050,33 +5151,13 @@ impl TincApp {
                 self.drag = Drag::TermMouse(TermButton::Left);
                 return;
             }
-            // ⌥+单击命令行：在提示符行内直接把 Shell 光标移到点击位置。
+            // ⌥+单击命令行：始终允许在当前逻辑命令行（含折行）内把 Shell 光标移到点击位置。
             if self.modifiers.alt_key()
                 && !self.modifiers.super_key()
                 && !self.modifiers.control_key()
                 && let Some(point) = self.point_at(x, y)
-                && let Some(bytes) = self.tabs.get(self.active).and_then(|tab| {
-                    if tab.modes.has(Modes::ALT_SCREEN) || tab.ended.is_some() {
-                        return None;
-                    }
-                    let cursor_line = tab.history.1 + u64::from(tab.cursor.row);
-                    if point.line != cursor_line {
-                        return None;
-                    }
-                    let line = tab.line(cursor_line)?;
-                    let (key, steps) =
-                        input::cursor_steps(&line.text, usize::from(tab.cursor.col), point.col);
-                    if steps == 0 {
-                        return None;
-                    }
-                    let mut out = Vec::new();
-                    for _ in 0..steps {
-                        input::encode(key, Mods::default(), tab.modes, tab.keyboard, &mut out);
-                    }
-                    (!out.is_empty()).then_some(out)
-                })
+                && self.move_shell_cursor_to(point)
             {
-                self.send_input(bytes);
                 return;
             }
             if let Some(point) = self.point_at(x, y)
@@ -5098,6 +5179,15 @@ impl TincApp {
                         head: point,
                         unit,
                     });
+                    if self.prefs.click_to_move_cursor
+                        && count == 1
+                        && !self.modifiers.shift_key()
+                        && !self.modifiers.alt_key()
+                        && !self.modifiers.super_key()
+                        && !self.modifiers.control_key()
+                    {
+                        self.pending_click_move = Some(point);
+                    }
                 }
                 self.drag = Drag::Select;
                 self.request_redraw();
