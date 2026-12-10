@@ -649,7 +649,8 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         | MenuCommand::AttachHcTerminal(_)
         | MenuCommand::CopyHcAddress(_)
         | MenuCommand::RemoteHcMachinesMenu
-        | MenuCommand::NewHcTabOnMachine(_) => ("", 0),
+        | MenuCommand::NewHcTabOnMachine(_)
+        | MenuCommand::ConnectSshHost(_) => ("", 0),
     }
 }
 
