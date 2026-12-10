@@ -1,6 +1,6 @@
 //! 终端主窗口视图绘制（镜像 `winc-app/src/view/terminal.rs` 与 `tabs.rs`）：
 //! 顶栏标签（自适应宽度、横向滚动与渐隐、标签分隔线、状态点、圆底关闭按钮、内联重命名）、
-//! Shell 下拉菜单按钮、拆分窗格、终端网格（零拷贝挂载 `winc-app` 的 `grid.rs` 与 `powerline.rs`）、
+//! 「连接至…」SSH 目标菜单按钮、拆分窗格、终端网格（零拷贝挂载 `winc-app` 的 `grid.rs` 与 `powerline.rs`）、
 //! 命令块色带、折叠行胶囊、命令结果与耗时、吸顶命令行与阴影、退出提示与重启按钮、查找条（含 `Aa`/`ab`/`.*`
 //! 开关与滚动条匹配刻度）、OSC 8 与纯文本网址 `⌘+悬停` 多行下划线与悬浮卡片、光标与输入法组字。
 
@@ -60,7 +60,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 }
 
 /// 顶栏：左侧标签栏（自适应宽度、横向滚动、标签间分隔线、状态点、圆底关闭按钮、内联重命名）
-/// + `+` 按钮，右侧拆分与查找按钮。顶栏与正文共用 `p.editor_bg`，之间无横线分隔（与 Winc 一致）。
+/// + `+` 按钮，右侧「连接至…」、拆分与查找按钮。顶栏与正文共用 `p.editor_bg`，之间无横线分隔（与 Winc 一致）。
 fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
@@ -72,8 +72,8 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
 
     let find = Rect::new(width - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
     let split = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
-    let shell_w = if app.shells.is_empty() { 0.0 } else { 18.0 };
-    let room = (split.x - TAB_GAP - BUTTON - shell_w - TAB_GAP - left).max(0.0);
+    let connect = Rect::new(split.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
+    let room = (connect.x - TAB_GAP - BUTTON - TAB_GAP - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
 
@@ -85,26 +85,15 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     icons::plus(frame, center(new), 9.0, p.text_muted, header);
     hits.push((new, HeaderHit::New));
 
-    if !app.shells.is_empty() {
-        let shell_btn = Rect::new(new.right() + 2.0, button_y, 16.0, BUTTON);
-        draw_button(
-            frame,
-            p,
-            shell_btn,
-            header,
-            app.hover == Some(HeaderHit::ShellMenu),
-            false,
-        );
-        icons::chevron(
-            frame,
-            center(shell_btn),
-            7.0,
-            icons::Direction::Down,
-            p.text_muted,
-            header,
-        );
-        hits.push((shell_btn, HeaderHit::ShellMenu));
-    }
+    let connect_hovered = app.hover == Some(HeaderHit::ConnectMenu);
+    draw_button(frame, p, connect, header, connect_hovered, false);
+    let connect_color = if connect_hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    icons::remote(frame, center(connect), connect_color, header);
+    hits.push((connect, HeaderHit::ConnectMenu));
 
     draw_button(
         frame,
