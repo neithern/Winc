@@ -408,7 +408,7 @@ impl TincApp {
                                 return;
                             }
                             't' => {
-                                self.new_tab(Vec::new());
+                                self.new_tab(self.active_cwd());
                                 return;
                             }
                             'w' if m.shift_key() => {
