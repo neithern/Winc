@@ -196,6 +196,8 @@ const FIND_REFRESH: Duration = Duration::from_millis(250);
 const BLINK: Duration = Duration::from_millis(530);
 /// 窗口大小或位置变化后延迟记录的时长（与 Winc `FRAME_SETTLE` 一致，避开 macOS 缩放动画中间帧）。
 const FRAME_SETTLE: Duration = Duration::from_millis(500);
+/// 会话状态变更后延迟防抖写回 `state.json` 的时长（防强杀/断电丢失工作区）。
+const STATE_SAVE_DELAY: Duration = Duration::from_millis(1500);
 /// 按钮悬停工具提示延迟显示时长（与 Winc 一致）。
 pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 /// 按钮悬停工具提示淡入淡出时长（与 Winc 一致）。
@@ -435,6 +437,8 @@ pub struct TincApp {
     window_frame: Option<WindowFrame>,
     /// 等待窗口大小/位置动画稳定后再记录的截止时刻。
     frame_due: Option<Instant>,
+    /// 会话状态变更后的防抖自动保存截止时刻。
+    state_save_due: Option<Instant>,
     /// 当前鼠标位置（逻辑像素）。
     pub mouse: (f32, f32),
     /// 当前键盘修饰键状态。
@@ -645,6 +649,7 @@ impl TincApp {
             window_size: (1024.0, 768.0),
             window_frame,
             frame_due: None,
+            state_save_due: None,
             mouse: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             option_side: None,
@@ -771,6 +776,7 @@ impl TincApp {
     pub fn window_frame_changed(&mut self) {
         if cfg!(windows) {
             self.note_window_frame();
+            self.mark_state_dirty();
         } else {
             self.frame_due = Some(Instant::now() + FRAME_SETTLE);
         }
@@ -1012,8 +1018,17 @@ impl TincApp {
         }
     }
 
+    /// 标记会话状态已变更，延迟防抖后自动写回 `state.json`（防强杀/断电丢失工作区）。
+    pub(crate) fn mark_state_dirty(&mut self) {
+        if self.is_quick_terminal || self.tabs.is_empty() {
+            return;
+        }
+        self.state_save_due = Some(Instant::now() + STATE_SAVE_DELAY);
+    }
+
     /// 将当前窗口大小/位置、多标签与拆分状态保存到 `state.json`。
     pub fn save_state(&mut self) {
+        self.state_save_due = None;
         if self.is_quick_terminal {
             return;
         }
@@ -1437,14 +1452,19 @@ impl TincApp {
                     }
                 }
                 Event::Cwd(path) => {
+                    let mut changed = false;
+                    let mut redraw_tab = false;
                     if let Some(tab) = self.pane_by_id_mut(id)
                         && tab.cwd != path
                     {
                         tab.cwd = path;
-                        tab.name.is_empty() && tab.title.is_empty()
-                    } else {
-                        false
+                        changed = true;
+                        redraw_tab = tab.name.is_empty() && tab.title.is_empty();
                     }
+                    if changed {
+                        self.mark_state_dirty();
+                    }
+                    redraw_tab
                 }
                 Event::Clipboard(text) => {
                     if let Some(cb) = &mut self.clipboard {
@@ -2260,6 +2280,7 @@ impl TincApp {
             self.should_close = true;
         } else {
             self.sync_terminal_sizes();
+            self.mark_state_dirty();
         }
         self.request_redraw();
     }
@@ -2279,6 +2300,7 @@ impl TincApp {
             }
             self.sync_terminal_sizes();
             self.send_visible_credits();
+            self.mark_state_dirty();
             self.request_redraw();
         }
     }
@@ -2340,6 +2362,7 @@ impl TincApp {
         if was_zoomed {
             self.sync_terminal_sizes();
         }
+        self.mark_state_dirty();
         self.request_redraw();
     }
 
@@ -2363,11 +2386,16 @@ impl TincApp {
         let Some((id, field)) = self.rename.take() else {
             return;
         };
+        let mut renamed = false;
         if commit && let Some(tab) = self.pane_by_id_mut(id) {
             let name = field.text().trim();
             if !tab.name.is_empty() || name != tab.label() {
                 tab.name = name.to_owned();
+                renamed = true;
             }
+        }
+        if renamed {
+            self.mark_state_dirty();
         }
         self.ime.field_preedit.clear();
         if self.focus == Focus::Rename {
@@ -2905,6 +2933,7 @@ impl TincApp {
             }
         }
         self.sync_terminal_sizes();
+        self.mark_state_dirty();
     }
 
     fn pane_by_id(&self, id: u16) -> Option<&TermTab> {
@@ -3126,6 +3155,7 @@ impl TincApp {
         };
         if layout.drag_divider(index, x, y, body) {
             self.sync_terminal_sizes();
+            self.mark_state_dirty();
             self.request_redraw();
         }
     }
@@ -3136,6 +3166,7 @@ impl TincApp {
         };
         if layout.reset_divider(index) {
             self.sync_terminal_sizes();
+            self.mark_state_dirty();
             self.request_redraw();
         }
     }
@@ -3617,8 +3648,11 @@ impl TincApp {
     pub fn on_focus(&mut self, focused: bool) {
         self.focused = focused;
         self.reset_blink();
-        if focused && let Some(tab) = self.tabs.get_mut(self.active) {
-            tab.mark_seen();
+        if focused {
+            if let Some(tab) = self.tabs.get_mut(self.active) {
+                tab.mark_seen();
+            }
+            self.mark_state_dirty();
         }
         if let (Some(client), Some(tab)) = (&self.client, self.tabs.get(self.active)) {
             let mut bytes = Vec::new();
@@ -3740,6 +3774,18 @@ impl TincApp {
             if now >= at {
                 self.frame_due = None;
                 self.note_window_frame();
+                self.mark_state_dirty();
+            } else {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        }
+
+        if let Some(at) = self.state_save_due {
+            if now >= at {
+                self.state_save_due = None;
+                if !self.tabs.is_empty() {
+                    self.save_state();
+                }
             } else {
                 due = Some(due.map_or(at, |d| d.min(at)));
             }

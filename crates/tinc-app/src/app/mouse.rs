@@ -221,6 +221,7 @@ impl TincApp {
                         }
                         index -= 1;
                         self.active = index;
+                        self.mark_state_dirty();
                     } else if index + 1 < self.tabs.len()
                         && let Some(next) = self.tab_rects.get(index + 1)
                         && x > next.x + next.w * 0.5
@@ -231,6 +232,7 @@ impl TincApp {
                         }
                         index += 1;
                         self.active = index;
+                        self.mark_state_dirty();
                     }
                 }
                 self.drag = Drag::Tab {
