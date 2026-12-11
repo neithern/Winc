@@ -124,6 +124,7 @@ impl TincApp {
             split_into: None,
             shell,
             tag: cleaned_tag,
+            ssh_session: None,
         });
         self.start_helper();
         self.flush_spawns();
@@ -166,6 +167,7 @@ impl TincApp {
             split_into: Some((target_id, axis)),
             shell,
             tag: cleaned_tag,
+            ssh_session: None,
         });
         self.start_helper();
         self.flush_spawns();

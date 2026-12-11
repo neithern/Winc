@@ -23,6 +23,7 @@ impl TincApp {
             HeaderHit::FindWord => ("全字匹配", None),
             HeaderHit::FindRegex => ("使用正则表达式", None),
             HeaderHit::DismissError => ("关闭提示", None),
+            HeaderHit::CancelUpload => ("取消上传", None),
             HeaderHit::Tab(_) | HeaderHit::Restart | HeaderHit::FindBar => return None,
         })
     }
@@ -662,6 +663,9 @@ impl TincApp {
                         self.error = None;
                         self.error_until = None;
                         self.request_redraw();
+                    }
+                    HeaderHit::CancelUpload => {
+                        self.cancel_upload();
                     }
                 }
                 return;

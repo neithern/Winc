@@ -209,6 +209,63 @@ unsafe fn service_paths(pasteboard: &AnyObject) -> Vec<PathBuf> {
     }
 }
 
+/// 读取系统通用剪贴板中的本地文件路径列表（例如在访达中 `⌘C` 复制的文件或文件夹）。
+pub fn clipboard_files() -> Vec<PathBuf> {
+    // SAFETY: 主线程调用 AppKit `NSPasteboard.generalPasteboard` 并复用 `service_paths` 读取文件 URL。
+    unsafe {
+        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        pb.as_ref().map(|pb| service_paths(pb)).unwrap_or_default()
+    }
+}
+
+/// 读取系统通用剪贴板中的位图图像并编码为 PNG 字节（支持原生 PNG 及 macOS 截图常用的 TIFF）。
+pub fn clipboard_image_png() -> Option<Vec<u8>> {
+    let png_type = ns_string("public.png")?;
+    let tiff_type = ns_string("public.tiff")?;
+    // SAFETY: 主线程调用 AppKit `NSPasteboard` 与 `NSBitmapImageRep` 公开 API，所有指针均判空后使用。
+    unsafe {
+        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        let pb = pb.as_ref()?;
+        let png_data: *mut AnyObject = msg_send![pb, dataForType: &*png_type];
+        if let Some(bytes) = png_data.as_ref().and_then(|d| ns_data_bytes(d)) {
+            return Some(bytes);
+        }
+        let tiff_data: *mut AnyObject = msg_send![pb, dataForType: &*tiff_type];
+        let tiff_data = tiff_data.as_ref()?;
+        let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), imageRepWithData: tiff_data];
+        let rep = rep.as_ref()?;
+        let empty_props: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
+        let empty_props = empty_props.as_ref()?;
+        // NSBitmapImageFileTypePNG = 4
+        let converted: *mut AnyObject = msg_send![
+            rep,
+            representationUsingType: 4usize,
+            properties: empty_props
+        ];
+        converted.as_ref().and_then(|d| ns_data_bytes(d))
+    }
+}
+
+/// 拷贝 `NSData` 的原始字节内容。
+///
+/// # Safety
+///
+/// `data` 必须是有效的 `NSData` 对象。
+unsafe fn ns_data_bytes(data: &AnyObject) -> Option<Vec<u8>> {
+    // SAFETY: `length` 与 `bytes` 是 `NSData` 公开方法；仅在长度非零且指针非空时拷贝。
+    unsafe {
+        let len: usize = msg_send![data, length];
+        if len == 0 {
+            return None;
+        }
+        let ptr: *const u8 = msg_send![data, bytes];
+        if ptr.is_null() {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(ptr, len).to_vec())
+    }
+}
+
 /// Tinc 的默认 Bundle ID（开发态直接运行二进制时作兜底）。
 const TINC_BUNDLE_ID: &str = "com.deeix.tinc";
 /// macOS 系统「终端」的 Bundle ID。
