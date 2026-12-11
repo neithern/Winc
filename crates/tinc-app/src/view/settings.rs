@@ -1051,10 +1051,18 @@ fn draw_agent_integration_row(
 ) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
+    let icon_size = 15.0;
+    let icon_rect = Rect::new(
+        row.x + SETTINGS_INSET,
+        row.y + (row.h - icon_size) / 2.0,
+        icon_size,
+        icon_size,
+    );
+    agent_icons::draw(frame, kind, icon_rect, p.text, clip);
     let end = ui_text(
         frame,
         app,
-        row.x + SETTINGS_INSET,
+        row.x + SETTINGS_INSET + 22.0,
         row,
         kind.display_name(),
         p.text,

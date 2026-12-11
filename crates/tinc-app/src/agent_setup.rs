@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use crate::ipc::json_string;
 
 /// 支持自动集成的 AI Coding Agent 类型。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentKind {
     /// Anthropic Claude Code (`~/.claude/`).
     Claude,
     /// OpenAI Codex CLI (`~/.codex/`).
     Codex,
     /// Antigravity (`~/.gemini/`).
-    Gemini,
+    Agy,
     /// OpenCode (`~/.config/opencode/`).
     OpenCode,
     /// GitHub Copilot CLI (`~/.copilot/`).
@@ -55,7 +55,7 @@ impl AgentKind {
     pub const ALL: [AgentKind; 19] = [
         AgentKind::Claude,
         AgentKind::Codex,
-        AgentKind::Gemini,
+        AgentKind::Agy,
         AgentKind::OpenCode,
         AgentKind::Copilot,
         AgentKind::Cursor,
@@ -79,7 +79,7 @@ impl AgentKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex CLI",
-            Self::Gemini => "Antigravity",
+            Self::Agy => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Copilot => "Copilot CLI",
             Self::Cursor => "Cursor CLI",
@@ -104,7 +104,7 @@ impl AgentKind {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
-            Self::Gemini => "gemini",
+            Self::Agy => "agy",
             Self::OpenCode => "opencode",
             Self::Copilot => "copilot",
             Self::Cursor => "cursor",
@@ -128,15 +128,70 @@ impl AgentKind {
     pub fn from_cli_flag(flag: &str) -> Option<Self> {
         match flag {
             "deepseek" => return Some(Self::Dsh),
-            "antigravity" => return Some(Self::Gemini),
+            "antigravity" | "gemini" => return Some(Self::Agy),
             _ => {}
         }
         Self::ALL.into_iter().find(|k| k.cli_flag() == flag)
     }
 
+    /// 按进程名、OSC 7501 `app` 名称、展示名或常见别名解析 `AgentKind`（忽略大小写）。
+    pub fn from_name(name: &str) -> Option<Self> {
+        let s = name.trim();
+        if s.is_empty() {
+            return None;
+        }
+        if let Some(kind) = Self::ALL.into_iter().find(|k| {
+            k.cli_flag().eq_ignore_ascii_case(s)
+                || k.display_name().eq_ignore_ascii_case(s)
+                || k.binary_names().iter().any(|b| b.eq_ignore_ascii_case(s))
+        }) {
+            return Some(kind);
+        }
+        match s.to_ascii_lowercase().as_str() {
+            "claude-code" => Some(Self::Claude),
+            "codex-cli" => Some(Self::Codex),
+            "antigravity" | "gemini" | "gemini-cli" => Some(Self::Agy),
+            "open-code" => Some(Self::OpenCode),
+            "copilot-cli" => Some(Self::Copilot),
+            "cursor-cli" => Some(Self::Cursor),
+            "qwen-code" => Some(Self::Qwen),
+            "kimi-cli" => Some(Self::Kimi),
+            "factory" | "factory-droid" => Some(Self::Droid),
+            "cline-cli" => Some(Self::Cline),
+            "open-hands" => Some(Self::OpenHands),
+            "deepseek" => Some(Self::Dsh),
+            _ => None,
+        }
+    }
+
+    /// 内嵌的单色 SVG 图标源码（位于 `crates/tinc-app/assets/agents/`）。
+    pub fn svg_source(self) -> &'static str {
+        match self {
+            Self::Claude => include_str!("../assets/agents/claude.svg"),
+            Self::Codex => include_str!("../assets/agents/codex.svg"),
+            Self::Agy => include_str!("../assets/agents/agy.svg"),
+            Self::OpenCode => include_str!("../assets/agents/opencode.svg"),
+            Self::Copilot => include_str!("../assets/agents/copilot.svg"),
+            Self::Cursor => include_str!("../assets/agents/cursor.svg"),
+            Self::Qwen => include_str!("../assets/agents/qwen.svg"),
+            Self::Kimi => include_str!("../assets/agents/kimi.svg"),
+            Self::Aider => include_str!("../assets/agents/aider.svg"),
+            Self::Goose => include_str!("../assets/agents/goose.svg"),
+            Self::Amp => include_str!("../assets/agents/amp.svg"),
+            Self::Crush => include_str!("../assets/agents/crush.svg"),
+            Self::Droid => include_str!("../assets/agents/droid.svg"),
+            Self::Cline => include_str!("../assets/agents/cline.svg"),
+            Self::Kiro => include_str!("../assets/agents/kiro.svg"),
+            Self::OpenHands => include_str!("../assets/agents/openhands.svg"),
+            Self::Dsh => include_str!("../assets/agents/dsh.svg"),
+            Self::Pi => include_str!("../assets/agents/pi.svg"),
+            Self::Pig => include_str!("../assets/agents/pig.svg"),
+        }
+    }
+
     /// 是否支持 Hooks / Notify 状态桥接。
     pub fn supports_hooks(self) -> bool {
-        matches!(self, Self::Claude | Self::Codex | Self::Gemini)
+        matches!(self, Self::Claude | Self::Codex | Self::Agy)
     }
 
     /// 对应 CLI 可执行文件候选名称。
@@ -144,7 +199,7 @@ impl AgentKind {
         match self {
             Self::Claude => &["claude"],
             Self::Codex => &["codex"],
-            Self::Gemini => &["gemini"],
+            Self::Agy => &["agy", "gemini"],
             Self::OpenCode => &["opencode"],
             Self::Copilot => &["copilot"],
             Self::Cursor => &["cursor-agent"],
@@ -169,7 +224,7 @@ impl AgentKind {
         match self {
             Self::Claude => home.join(".claude"),
             Self::Codex => home.join(".codex"),
-            Self::Gemini => home.join(".gemini"),
+            Self::Agy => home.join(".gemini"),
             Self::OpenCode => home.join(".config").join("opencode"),
             Self::Copilot => home.join(".copilot"),
             Self::Cursor => home.join(".cursor"),
@@ -300,7 +355,7 @@ pub fn skill_path(home: &Path, kind: AgentKind) -> PathBuf {
     match kind {
         AgentKind::Claude => home.join(".claude").join("skills").join("tinc").join("SKILL.md"),
         AgentKind::Codex => home.join(".codex").join("skills").join("tinc").join("SKILL.md"),
-        AgentKind::Gemini => home.join(".gemini").join("skills").join("tinc").join("SKILL.md"),
+        AgentKind::Agy => home.join(".gemini").join("skills").join("tinc").join("SKILL.md"),
         AgentKind::OpenCode => home
             .join(".config")
             .join("opencode")
@@ -359,10 +414,10 @@ fn hook_paths(home: &Path, kind: AgentKind) -> Option<(PathBuf, PathBuf, &'stati
             home.join(".codex").join("config.toml"),
             "codex-osc7501.sh",
         )),
-        AgentKind::Gemini => Some((
-            dir.join("gemini-osc7501.sh"),
+        AgentKind::Agy => Some((
+            dir.join("agy-osc7501.sh"),
             home.join(".gemini").join("settings.json"),
-            "gemini-osc7501.sh",
+            "agy-osc7501.sh",
         )),
         _ => None,
     }
@@ -430,7 +485,7 @@ pub fn hooks_snippet(kind: AgentKind) -> Result<(PathBuf, String), String> {
     let snippet = match kind {
         AgentKind::Claude => claude_hooks_json(&script_str),
         AgentKind::Codex => codex_notify_toml(&script_str),
-        AgentKind::Gemini => gemini_hooks_json(&script_str),
+        AgentKind::Agy => agy_hooks_json(&script_str),
         _ => String::new(),
     };
     Ok((script_path, snippet))
@@ -448,7 +503,7 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
     let script_body = match kind {
         AgentKind::Claude => CLAUDE_OSC7501_SH,
         AgentKind::Codex => CODEX_OSC7501_SH,
-        AgentKind::Gemini => GEMINI_OSC7501_SH,
+        AgentKind::Agy => AGY_OSC7501_SH,
         _ => return Err("不支持的 Agent".to_owned()),
     };
     std::fs::write(&script_path, script_body).map_err(|e| format!("写入桥接脚本失败：{e}"))?;
@@ -468,8 +523,8 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
             let snippet = claude_hooks_json(&script_str);
             merge_json_hooks(&config_path, &script_path, marker, &snippet)
         }
-        AgentKind::Gemini => {
-            let snippet = gemini_hooks_json(&script_str);
+        AgentKind::Agy => {
+            let snippet = agy_hooks_json(&script_str);
             merge_json_hooks(&config_path, &script_path, marker, &snippet)
         }
         AgentKind::Codex => {
@@ -682,7 +737,7 @@ fn claude_hooks_json(script: &str) -> String {
     )
 }
 
-fn gemini_hooks_json(script: &str) -> String {
+fn agy_hooks_json(script: &str) -> String {
     let q = |arg: &str| json_string(&format!("'{script}' {arg}"));
     format!(
         r#"{{
@@ -741,7 +796,7 @@ case "${1:-}" in
 esac
 "#;
 
-const GEMINI_OSC7501_SH: &str = r#"#!/bin/sh
+const AGY_OSC7501_SH: &str = r#"#!/bin/sh
 # Bridge Antigravity hooks to Tinc OSC 7501 program status.
 [ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
 [ -w /dev/tty ] || exit 0
@@ -803,8 +858,8 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 - `tinc close [--pane <id> | --tag <t>]` — Programmatically close a pane without confirmation dialogs.
 - `tinc preview <file...>` — Open one or more local images (charts, screenshots, diagrams) with the system default image viewer (supports `-` from stdin).
 - `tinc mcp [--print-config]` — Start the built-in stdio MCP server or print client MCP configuration snippets.
-- `tinc hooks [--install-claude | --install-codex | --install-gemini | --install-all]` — Install OSC 7501 status bridges for supported agents.
-- `tinc skill [--install-claude | --install-codex | --install-gemini | --install-opencode | --install-all]` — Install this Skill into supported agents.
+- `tinc hooks [--install-claude | --install-codex | --install-agy | --install-all]` — Install OSC 7501 status bridges for supported agents.
+- `tinc skill [--install-claude | --install-codex | --install-agy | --install-opencode | --install-all]` — Install this Skill into supported agents.
 
 ## Reporting Program Status (OSC 7501)
 Tinc natively renders OSC 7501 status indicators, progress bars, and macOS notifications:
