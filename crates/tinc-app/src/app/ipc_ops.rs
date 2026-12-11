@@ -10,7 +10,58 @@ impl TincApp {
             .any(|tab| tab.panes().any(|p| p.id == pane))
     }
 
-    /// 序列化本窗口内所有标签与窗格的 JSON 对象列表（含 OSC 7501 状态与启发式 Agent 识别）。
+    /// 按语义标签在本窗口内查找窗格编号。
+    pub(crate) fn ipc_find_pane_by_tag(&self, tag: &str) -> Option<u16> {
+        let needle = tag.trim();
+        if needle.is_empty() {
+            return None;
+        }
+        self.tabs
+            .iter()
+            .flat_map(|t| t.panes())
+            .find(|p| self.pane_tags.get(&p.id).is_some_and(|t| t == needle))
+            .map(|p| p.id)
+    }
+
+    /// 为指定窗格（或活动窗格）设置或清除语义标签。
+    pub(crate) fn ipc_set_tag(&mut self, pane: Option<u16>, tag: &str) -> Result<u16, String> {
+        let target_id = if let Some(id) = pane {
+            if !self.ipc_has_pane(id) {
+                return Err(format!("未找到窗格 {id}"));
+            }
+            id
+        } else if let Some(tab) = self.tabs.get(self.active) {
+            tab.id
+        } else {
+            return Err("当前窗口没有可用窗格".to_owned());
+        };
+        let cleaned = tag.trim();
+        if cleaned.is_empty() {
+            self.pane_tags.remove(&target_id);
+        } else {
+            self.pane_tags.insert(target_id, cleaned.to_owned());
+        }
+        self.request_redraw();
+        Ok(target_id)
+    }
+
+    /// 通过 IPC 关闭指定窗格（或活动窗格），不弹出交互确认框。
+    pub(crate) fn ipc_close_pane(&mut self, pane: Option<u16>) -> Result<u16, String> {
+        let target_id = if let Some(id) = pane {
+            if !self.ipc_has_pane(id) {
+                return Err(format!("未找到窗格 {id}"));
+            }
+            id
+        } else if let Some(tab) = self.tabs.get(self.active) {
+            tab.id
+        } else {
+            return Err("当前窗口没有可用窗格".to_owned());
+        };
+        self.close_pane_by_id(target_id);
+        Ok(target_id)
+    }
+
+    /// 序列化本窗口内所有标签与窗格的 JSON 对象列表（含 OSC 7501 状态、语义标签与启发式 Agent 识别）。
     pub(crate) fn ipc_panes_json(&self, window_key: u32, window_focused: bool) -> Vec<String> {
         use crate::ipc::json_string;
         let mut out = Vec::new();
@@ -33,6 +84,9 @@ impl TincApp {
                     pane.size.rows,
                     if pane.ended.is_some() { "true" } else { "false" },
                 );
+                if let Some(tag) = self.pane_tags.get(&pane.id) {
+                    obj.push_str(&format!(r#","tag":{}"#, json_string(tag)));
+                }
                 if let Some(agent) = detect_agent_name(pane) {
                     obj.push_str(&format!(r#","agent":"{agent}""#));
                 }
@@ -47,22 +101,39 @@ impl TincApp {
     }
 
     /// 通过 IPC 新建一个终端标签，返回新分配的窗格编号。
-    pub(crate) fn ipc_new_tab(&mut self, cwd: Option<&str>, cmd: Option<&str>) -> u16 {
+    pub(crate) fn ipc_new_tab(
+        &mut self,
+        cwd: Option<&str>,
+        cmd: Option<&str>,
+        tag: Option<&str>,
+    ) -> u16 {
         let cwd_bytes = cwd
             .filter(|s| !s.is_empty())
             .map(|s| s.as_bytes().to_vec())
             .unwrap_or_default();
         let shell = cmd.filter(|s| !s.is_empty()).map(ipc_cmd_shell);
-        self.new_tab_with_shell(cwd_bytes, shell);
+        let cleaned_tag = tag.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        self.finish_rename(true);
+        self.pending_spawns.push(PendingSpawn {
+            cwd: cwd_bytes,
+            split_into: None,
+            shell,
+            tag: cleaned_tag,
+        });
+        self.start_helper();
+        self.flush_spawns();
+        self.request_redraw();
         self.tabs.get(self.active).map_or(self.next_id, |t| t.id)
     }
 
-    /// 通过 IPC 拆分指定窗格（或当前活动窗格），返回新分配的窗格编号。
+    /// 通过 IPC 拆分指定窗格（或当前活动窗格），支持左右/上下方向与语义标签，返回新分配的窗格编号。
     pub(crate) fn ipc_split_pane(
         &mut self,
         pane: Option<u16>,
+        direction: crate::ipc::SplitDirection,
         cwd: Option<&str>,
         cmd: Option<&str>,
+        tag: Option<&str>,
     ) -> Result<u16, String> {
         let (target_id, fallback_cwd) = if let Some(id) = pane {
             let Some(p) = self.pane_by_id_mut(id) else {
@@ -72,18 +143,24 @@ impl TincApp {
         } else if let Some(tab) = self.tabs.get(self.active) {
             (tab.id, tab.cwd.clone())
         } else {
-            return Ok(self.ipc_new_tab(cwd, cmd));
+            return Ok(self.ipc_new_tab(cwd, cmd, tag));
+        };
+        let axis = match direction {
+            crate::ipc::SplitDirection::Horizontal => SplitAxis::Horizontal,
+            crate::ipc::SplitDirection::Vertical => SplitAxis::Vertical,
         };
         let cwd_bytes = cwd
             .filter(|s| !s.is_empty())
             .map(|s| s.as_bytes().to_vec())
             .unwrap_or(fallback_cwd);
         let shell = cmd.filter(|s| !s.is_empty()).map(ipc_cmd_shell);
+        let cleaned_tag = tag.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         self.finish_rename(true);
         self.pending_spawns.push(PendingSpawn {
             cwd: cwd_bytes,
-            split_into: Some((target_id, SplitAxis::Horizontal)),
+            split_into: Some((target_id, axis)),
             shell,
+            tag: cleaned_tag,
         });
         self.start_helper();
         self.flush_spawns();
@@ -165,6 +242,86 @@ impl TincApp {
             lines.pop();
         }
         Ok((target.id, lines.join("\n")))
+    }
+
+    /// 按 OSC 133 命令块结构化抓取指定窗格最近一条命令的文本、退出码、耗时与纯文本输出。
+    pub(crate) fn ipc_capture_last_command(
+        &self,
+        pane: Option<u16>,
+        max_lines: usize,
+    ) -> Result<String, String> {
+        use crate::ipc::json_string;
+        let target = if let Some(id) = pane {
+            self.tabs
+                .iter()
+                .flat_map(|t| t.panes())
+                .find(|p| p.id == id)
+                .ok_or_else(|| format!("未找到窗格 {id}"))?
+        } else {
+            self.tabs
+                .get(self.active)
+                .ok_or_else(|| "当前窗口没有可用窗格".to_owned())?
+        };
+        let block = target
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| b.exit.is_some())
+            .or_else(|| target.blocks.iter().rev().find(|b| b.output.is_some()));
+        let Some(block) = block else {
+            let (id, fallback) = self.ipc_capture(Some(target.id), max_lines)?;
+            return Ok(format!(
+                r#"{{"ok":true,"pane":{id},"has_block":false,"text":{}}}"#,
+                json_string(&fallback)
+            ));
+        };
+        let limit = max_lines.clamp(1, 5000) as u64;
+        let screen_end = target.history.1 + target.rows.len() as u64;
+        let out_start = block.output.unwrap_or(block.command);
+        let out_end = block.end.unwrap_or(screen_end).min(screen_end);
+        let start = out_end
+            .saturating_sub(limit)
+            .max(out_start)
+            .max(target.history.0);
+        let mut lines: Vec<String> = Vec::new();
+        for l in start..out_end {
+            if let Some(line) = target.line(l) {
+                lines.push(winc_pty::strip_ansi(line.trimmed()).into_owned());
+            }
+        }
+        while lines.last().is_some_and(|s| s.is_empty()) {
+            lines.pop();
+        }
+        let command = if !block.text.is_empty() {
+            block.text.clone()
+        } else {
+            target
+                .line(block.command)
+                .map(|l| winc_pty::strip_ansi(l.trimmed()).into_owned())
+                .unwrap_or_default()
+        };
+        let cwd = if !block.cwd.is_empty() {
+            String::from_utf8_lossy(&block.cwd).into_owned()
+        } else {
+            String::from_utf8_lossy(&target.cwd).into_owned()
+        };
+        let exit_json = match block.exit {
+            Some(code) => code.to_string(),
+            None => "null".to_owned(),
+        };
+        let dur_json = match block.duration {
+            Some(ms) => ms.to_string(),
+            None => "null".to_owned(),
+        };
+        Ok(format!(
+            r#"{{"ok":true,"pane":{},"has_block":true,"block_id":{},"command":{},"cwd":{},"exit_code":{exit_json},"duration_ms":{dur_json},"running":{},"text":{}}}"#,
+            target.id,
+            block.id,
+            json_string(&command),
+            json_string(&cwd),
+            if block.running() { "true" } else { "false" },
+            json_string(&lines.join("\n")),
+        ))
     }
 
     /// 通过 IPC 切换到并聚焦指定窗格。

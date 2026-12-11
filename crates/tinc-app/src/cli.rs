@@ -1,15 +1,15 @@
 //! 面向 AI Agent 与自动化脚本的 `tinc` CLI 子命令。
 //!
-//! 当命令行首参命中子命令（`ls`、`new`、`split`、`send`、`wait`、`capture`、`focus`、`status`、
-//! `hooks`、`skill`、`--help`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
+//! 当命令行首参命中子命令（`ls`、`new`、`split`、`send`、`wait`、`capture`、`focus`、`close`、
+//! `tag`、`status`、`hooks`、`skill`、`--help`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use crate::ipc::{
-    DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS, WaitCondition, json_string, send_request,
-    send_request_with_timeout,
+    DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS, SplitDirection, WaitCondition, WaitMode,
+    json_string, send_request, send_request_with_timeout,
 };
 
 /// 若命令行参数属于 CLI 控制子命令，则执行并返回退出码；否则返回 `None` 交由 GUI 启动。
@@ -23,6 +23,8 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "wait" => Some(cmd_wait(&args[1..])),
         "capture" => Some(cmd_capture(&args[1..])),
         "focus" => Some(cmd_focus(&args[1..])),
+        "close" => Some(cmd_close(&args[1..])),
+        "tag" => Some(cmd_tag(&args[1..])),
         "preview" => Some(cmd_preview(&args[1..])),
         "status" => Some(cmd_status(&args[1..])),
         "hooks" => Some(cmd_hooks(&args[1..])),
@@ -42,17 +44,23 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
 
 用法:
   tinc                                启动 Tinc 图形界面
-  tinc ls [--json]                    列出所有窗口、标签与窗格（含 OSC 7501 状态与 Agent 识别）
-  tinc new [--cwd <dir>] [--cmd <c>]  新建终端标签
-  tinc split [--pane <id>] [--cwd <dir>] [--cmd <c>]
-                                      拆分指定或当前窗格（默认读取 $TINC_PANE）
-  tinc send [--pane <id>] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
+  tinc ls [--json]                    列出所有窗口、标签与窗格（含 tag、OSC 7501 状态与 Agent 识别）
+  tinc new [--cwd <dir>] [--cmd <c>] [--tag <name>]
+                                      新建终端标签（可选绑定语义标签）
+  tinc split [--pane <id> | --target-tag <t>] [--direction h|v] [--cwd <dir>] [--cmd <c>] [--tag <name>]
+                                      拆分指定或当前窗格（默认左右拆分 h，可选上下拆分 v 与绑定标签）
+  tinc send [--pane <id> | --tag <t>] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
                                       向指定或当前窗格发送输入（可选原子化等待完成，阻塞时拒绝发送）
-  tinc wait [--pane <id>] [--until done|blocked|error|idle|any] [--timeout <ms>]
-                                      事件驱动等待窗格达到指定状态或命令结束
-  tinc capture [--pane <id>] [--lines <n>] [--json]
-                                      抓取指定窗格最近的屏幕与回滚文本
-  tinc focus --pane <id>              切换到并聚焦指定窗格
+  tinc wait [--pane <id> | --panes <id,id> | --tag <t> | --tags <t,t>] [--mode any|all] [--until done|blocked|error|idle|any] [--timeout <ms>]
+                                      事件驱动等待单个或多个窗格达到指定状态或命令结束
+  tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--json]
+                                      抓取窗格最近文本，或按 OSC 133 结构化抓取上一条命令输出
+  tinc focus [--pane <id> | --tag <t>]
+                                      切换到并聚焦指定窗格
+  tinc close [--pane <id> | --tag <t>]
+                                      关闭指定或当前窗格（程序化关闭，无需弹窗确认）
+  tinc tag [--pane <id>] (<name> | --clear)
+                                      为指定或当前窗格设置/清除语义标签
   tinc preview <file...>              使用系统默认看图软件打开本地图片（支持 - 从 stdin 读取）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
   tinc hooks [--install-claude | --print-claude]
@@ -114,6 +122,7 @@ fn cmd_status(args: &[String]) -> ExitCode {
 fn cmd_new(args: &[String]) -> ExitCode {
     let mut cwd: Option<String> = None;
     let mut cmd: Option<String> = None;
+    let mut tag: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -125,6 +134,10 @@ fn cmd_new(args: &[String]) -> ExitCode {
                 cmd = args.get(i + 1).cloned();
                 i += 2;
             }
+            "--tag" => {
+                tag = args.get(i + 1).cloned();
+                i += 2;
+            }
             _ => i += 1,
         }
     }
@@ -134,6 +147,9 @@ fn cmd_new(args: &[String]) -> ExitCode {
     }
     if let Some(cmd) = cmd {
         payload.push_str(&format!(",\"cmd\":{}", json_string(&cmd)));
+    }
+    if let Some(tag) = tag {
+        payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
     }
     payload.push('}');
     match send_request(&payload) {
@@ -149,14 +165,33 @@ fn cmd_new(args: &[String]) -> ExitCode {
 }
 
 fn cmd_split(args: &[String]) -> ExitCode {
-    let mut pane = default_pane();
+    let mut pane: Option<u16> = None;
+    let mut target_tag: Option<String> = None;
+    let mut direction: Option<SplitDirection> = None;
     let mut cwd: Option<String> = None;
     let mut cmd: Option<String> = None;
+    let mut tag: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--pane" => {
                 pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                i += 2;
+            }
+            "--target-tag" => {
+                target_tag = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--direction" | "-d" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("tinc split: --direction 需要指定方向（h|v）");
+                    return ExitCode::FAILURE;
+                };
+                let Some(dir) = SplitDirection::parse(val) else {
+                    eprintln!("tinc split: 不支持的拆分方向 `{val}`（可选：h|v）");
+                    return ExitCode::FAILURE;
+                };
+                direction = Some(dir);
                 i += 2;
             }
             "--cwd" => {
@@ -167,18 +202,38 @@ fn cmd_split(args: &[String]) -> ExitCode {
                 cmd = args.get(i + 1).cloned();
                 i += 2;
             }
+            "--tag" => {
+                tag = args.get(i + 1).cloned();
+                i += 2;
+            }
             _ => i += 1,
         }
+    }
+    if pane.is_none() && target_tag.is_none() {
+        pane = default_pane();
     }
     let mut payload = String::from(r#"{"op":"split""#);
     if let Some(pane) = pane {
         payload.push_str(&format!(",\"pane\":{pane}"));
+    }
+    if let Some(target_tag) = target_tag {
+        payload.push_str(&format!(",\"target_tag\":{}", json_string(&target_tag)));
+    }
+    if let Some(dir) = direction {
+        let d = match dir {
+            SplitDirection::Horizontal => "h",
+            SplitDirection::Vertical => "v",
+        };
+        payload.push_str(&format!(",\"direction\":\"{d}\""));
     }
     if let Some(cwd) = cwd {
         payload.push_str(&format!(",\"cwd\":{}", json_string(&cwd)));
     }
     if let Some(cmd) = cmd {
         payload.push_str(&format!(",\"cmd\":{}", json_string(&cmd)));
+    }
+    if let Some(tag) = tag {
+        payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
     }
     payload.push('}');
     match send_request(&payload) {
@@ -194,7 +249,8 @@ fn cmd_split(args: &[String]) -> ExitCode {
 }
 
 fn cmd_send(args: &[String]) -> ExitCode {
-    let mut pane = default_pane();
+    let mut pane: Option<u16> = None;
+    let mut tag: Option<String> = None;
     let mut enter = false;
     let mut wait: Option<WaitCondition> = None;
     let mut timeout_ms: Option<u64> = None;
@@ -204,6 +260,10 @@ fn cmd_send(args: &[String]) -> ExitCode {
         match args[i].as_str() {
             "--pane" => {
                 pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                i += 2;
+            }
+            "--tag" => {
+                tag = args.get(i + 1).cloned();
                 i += 2;
             }
             "--enter" | "-e" => {
@@ -235,6 +295,9 @@ fn cmd_send(args: &[String]) -> ExitCode {
             }
         }
     }
+    if pane.is_none() && tag.is_none() {
+        pane = default_pane();
+    }
     let text = parts.join(" ");
     let mut payload = format!(
         r#"{{"op":"send","text":{},"enter":{}"#,
@@ -243,6 +306,9 @@ fn cmd_send(args: &[String]) -> ExitCode {
     );
     if let Some(pane) = pane {
         payload.push_str(&format!(",\"pane\":{pane}"));
+    }
+    if let Some(tag) = tag {
+        payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
     }
     if let Some(cond) = wait {
         payload.push_str(&format!(",\"wait\":\"{}\"", cond.as_str()));
@@ -272,7 +338,11 @@ fn cmd_send(args: &[String]) -> ExitCode {
 }
 
 fn cmd_wait(args: &[String]) -> ExitCode {
-    let mut pane = default_pane();
+    let mut pane: Option<u16> = None;
+    let mut panes: Vec<u16> = Vec::new();
+    let mut tag: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
+    let mut mode: Option<WaitMode> = None;
     let mut until = WaitCondition::Done;
     let mut timeout_ms: Option<u64> = None;
     let mut i = 0;
@@ -280,6 +350,48 @@ fn cmd_wait(args: &[String]) -> ExitCode {
         match args[i].as_str() {
             "--pane" => {
                 pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                i += 2;
+            }
+            "--panes" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("tinc wait: --panes 需要逗号分隔的窗格编号（如 1,2,3）");
+                    return ExitCode::FAILURE;
+                };
+                for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    match part.parse::<u16>() {
+                        Ok(id) => panes.push(id),
+                        Err(_) => {
+                            eprintln!("tinc wait: 无效的窗格编号 `{part}`");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                i += 2;
+            }
+            "--tag" => {
+                tag = args.get(i + 1).cloned();
+                i += 2;
+            }
+            "--tags" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("tinc wait: --tags 需要逗号分隔的标签名（如 build,test）");
+                    return ExitCode::FAILURE;
+                };
+                for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    tags.push(part.to_owned());
+                }
+                i += 2;
+            }
+            "--mode" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("tinc wait: --mode 需要指定模式（any|all）");
+                    return ExitCode::FAILURE;
+                };
+                let Some(m) = WaitMode::parse(val) else {
+                    eprintln!("tinc wait: 不支持的等待模式 `{val}`（可选：any|all）");
+                    return ExitCode::FAILURE;
+                };
+                mode = Some(m);
                 i += 2;
             }
             "--until" => {
@@ -303,9 +415,30 @@ fn cmd_wait(args: &[String]) -> ExitCode {
             _ => i += 1,
         }
     }
+    if pane.is_none() && panes.is_empty() && tag.is_none() && tags.is_empty() {
+        pane = default_pane();
+    }
     let mut payload = format!(r#"{{"op":"wait","until":"{}""#, until.as_str());
     if let Some(pane) = pane {
         payload.push_str(&format!(",\"pane\":{pane}"));
+    }
+    if !panes.is_empty() {
+        let list: Vec<String> = panes.iter().map(u16::to_string).collect();
+        payload.push_str(&format!(",\"panes\":[{}]", list.join(",")));
+    }
+    if let Some(tag) = tag {
+        payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
+    }
+    if !tags.is_empty() {
+        let list: Vec<String> = tags.iter().map(|t| json_string(t)).collect();
+        payload.push_str(&format!(",\"tags\":[{}]", list.join(",")));
+    }
+    if let Some(m) = mode {
+        let m_str = match m {
+            WaitMode::Any => "any",
+            WaitMode::All => "all",
+        };
+        payload.push_str(&format!(",\"mode\":\"{m_str}\""));
     }
     if let Some(ms) = timeout_ms {
         payload.push_str(&format!(",\"timeout_ms\":{ms}"));
@@ -327,8 +460,10 @@ fn cmd_wait(args: &[String]) -> ExitCode {
 }
 
 fn cmd_capture(args: &[String]) -> ExitCode {
-    let mut pane = default_pane();
+    let mut pane: Option<u16> = None;
+    let mut tag: Option<String> = None;
     let mut lines: usize = 200;
+    let mut last_command = false;
     let mut json = false;
     let mut i = 0;
     while i < args.len() {
@@ -337,11 +472,19 @@ fn cmd_capture(args: &[String]) -> ExitCode {
                 pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
                 i += 2;
             }
+            "--tag" => {
+                tag = args.get(i + 1).cloned();
+                i += 2;
+            }
             "--lines" | "-n" => {
                 if let Some(n) = args.get(i + 1).and_then(|v| v.parse::<usize>().ok()) {
                     lines = n;
                 }
                 i += 2;
+            }
+            "--last-command" | "-L" => {
+                last_command = true;
+                i += 1;
             }
             "--json" => {
                 json = true;
@@ -350,9 +493,18 @@ fn cmd_capture(args: &[String]) -> ExitCode {
             _ => i += 1,
         }
     }
+    if pane.is_none() && tag.is_none() {
+        pane = default_pane();
+    }
     let mut payload = format!(r#"{{"op":"capture","lines":{lines}"#);
     if let Some(pane) = pane {
         payload.push_str(&format!(",\"pane\":{pane}"));
+    }
+    if let Some(tag) = tag {
+        payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
+    }
+    if last_command {
+        payload.push_str(",\"last_command\":true");
     }
     payload.push('}');
     match send_request(&payload) {
@@ -374,7 +526,8 @@ fn cmd_capture(args: &[String]) -> ExitCode {
 }
 
 fn cmd_focus(args: &[String]) -> ExitCode {
-    let mut pane = default_pane();
+    let mut pane: Option<u16> = None;
+    let mut tag: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--pane"
@@ -384,16 +537,33 @@ fn cmd_focus(args: &[String]) -> ExitCode {
             i += 2;
             continue;
         }
+        if args[i] == "--tag"
+            && let Some(val) = args.get(i + 1)
+        {
+            tag = Some(val.clone());
+            i += 2;
+            continue;
+        }
         if let Ok(n) = args[i].parse::<u16>() {
             pane = Some(n);
         }
         i += 1;
     }
-    let Some(pane) = pane else {
-        eprintln!("tinc focus: 请通过 --pane <id> 指定窗格编号");
+    if pane.is_none() && tag.is_none() {
+        pane = default_pane();
+    }
+    if pane.is_none() && tag.is_none() {
+        eprintln!("tinc focus: 请通过 --pane <id> 或 --tag <name> 指定窗格");
         return ExitCode::FAILURE;
-    };
-    let payload = format!(r#"{{"op":"focus","pane":{pane}}}"#);
+    }
+    let mut payload = String::from(r#"{"op":"focus""#);
+    if let Some(pane) = pane {
+        payload.push_str(&format!(",\"pane\":{pane}"));
+    }
+    if let Some(tag) = tag {
+        payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
+    }
+    payload.push('}');
     match send_request(&payload) {
         Ok(resp) => {
             println!("{resp}");
@@ -401,6 +571,101 @@ fn cmd_focus(args: &[String]) -> ExitCode {
         }
         Err(err) => {
             eprintln!("tinc focus: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_close(args: &[String]) -> ExitCode {
+    let mut pane: Option<u16> = None;
+    let mut tag: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--pane"
+            && let Some(val) = args.get(i + 1)
+        {
+            pane = val.parse::<u16>().ok();
+            i += 2;
+            continue;
+        }
+        if args[i] == "--tag"
+            && let Some(val) = args.get(i + 1)
+        {
+            tag = Some(val.clone());
+            i += 2;
+            continue;
+        }
+        if let Ok(n) = args[i].parse::<u16>() {
+            pane = Some(n);
+        }
+        i += 1;
+    }
+    if pane.is_none() && tag.is_none() {
+        pane = default_pane();
+    }
+    let mut payload = String::from(r#"{"op":"close""#);
+    if let Some(pane) = pane {
+        payload.push_str(&format!(",\"pane\":{pane}"));
+    }
+    if let Some(tag) = tag {
+        payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
+    }
+    payload.push('}');
+    match send_request(&payload) {
+        Ok(resp) => {
+            println!("{resp}");
+            exit_from_json(&resp)
+        }
+        Err(err) => {
+            eprintln!("tinc close: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_tag(args: &[String]) -> ExitCode {
+    let mut pane: Option<u16> = None;
+    let mut clear = false;
+    let mut name: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pane" => {
+                pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                i += 2;
+            }
+            "--clear" | "-c" => {
+                clear = true;
+                i += 1;
+            }
+            other => {
+                if name.is_none() {
+                    name = Some(other.to_owned());
+                }
+                i += 1;
+            }
+        }
+    }
+    if pane.is_none() {
+        pane = default_pane();
+    }
+    if !clear && name.is_none() {
+        eprintln!("tinc tag: 请指定标签名或使用 --clear 清除标签");
+        return ExitCode::FAILURE;
+    }
+    let tag_val = if clear { "" } else { name.as_deref().unwrap_or("") };
+    let mut payload = format!(r#"{{"op":"tag","tag":{}"#, json_string(tag_val));
+    if let Some(pane) = pane {
+        payload.push_str(&format!(",\"pane\":{pane}"));
+    }
+    payload.push('}');
+    match send_request(&payload) {
+        Ok(resp) => {
+            println!("{resp}");
+            exit_from_json(&resp)
+        }
+        Err(err) => {
+            eprintln!("tinc tag: {err}");
             ExitCode::FAILURE
         }
     }
@@ -773,13 +1038,15 @@ description: Control panes, run parallel tasks, wait for agent states, capture t
 When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `$TINC_PANE` are set), you can control Tinc panes directly via the `tinc` CLI:
 
 ## Commands
-- `tinc ls --json` — List all windows, tabs, and panes, including their `pane` id, `cwd`, `process`, detected `agent`, and OSC 7501 `status` (`idle`, `working`, `blocked`, `done`, `error`) and `progress`.
-- `tinc split --cwd <dir> --cmd "<command>"` — Open a side-by-side split pane (for dev servers, test runners, or parallel agents) and get the new `pane` id.
-- `tinc new --cwd <dir> --cmd "<command>"` — Open a new tab.
-- `tinc send --pane <id> --enter "<command>"` — Send input to a specific pane. Add `--wait [done|blocked|error|idle|any]` to atomically submit and wait (refuses to send if the target pane is already `blocked`).
-- `tinc wait --pane <id> --until done --timeout 120000` — Event-driven wait until a pane finishes, blocks, errors, or becomes idle (no polling needed).
-- `tinc capture --pane <id> --lines 200` — Read the recent output of a pane without asking the user to copy/paste.
-- `tinc focus --pane <id>` — Focus a pane in Tinc.
+- `tinc ls --json` — List all windows, tabs, and panes, including their `pane` id, semantic `tag`, `cwd`, `process`, detected `agent`, and OSC 7501 `status` (`idle`, `working`, `blocked`, `done`, `error`) and `progress`.
+- `tinc split [--direction h|v] [--target-tag <t>] [--tag <name>] --cwd <dir> --cmd "<command>"` — Open a horizontal (`h`, default) or vertical (`v`) split pane and optionally assign a semantic tag.
+- `tinc new [--tag <name>] --cwd <dir> --cmd "<command>"` — Open a new tab with an optional semantic tag.
+- `tinc tag [--pane <id>] <name>` / `tinc tag [--pane <id>] --clear` — Set or clear a pane's semantic tag for stable addressing.
+- `tinc send [--pane <id> | --tag <t>] --enter "<command>"` — Send input to a pane. Add `--wait [done|blocked|error|idle|any]` to atomically submit and wait (refuses to send if the target pane is already `blocked`).
+- `tinc wait [--pane <id> | --panes 1,2 | --tag <t> | --tags a,b] [--mode any|all] --until done --timeout 120000` — Event-driven wait for one or multiple panes (no polling needed).
+- `tinc capture [--pane <id> | --tag <t>] [--last-command] [--lines 200] [--json]` — Read recent output, or use `--last-command --json` to capture structured OSC 133 command metadata (`command`, `cwd`, `exit_code`, `duration_ms`, `running`, `text`).
+- `tinc focus [--pane <id> | --tag <t>]` — Focus a pane in Tinc.
+- `tinc close [--pane <id> | --tag <t>]` — Programmatically close a pane without confirmation dialogs.
 - `tinc preview <file...>` — Open one or more local images (charts, screenshots, diagrams) with the system default image viewer (supports `-` from stdin).
 - `tinc hooks --install-claude` — Install the Claude Code Hooks → OSC 7501 bridge.
 

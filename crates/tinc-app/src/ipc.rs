@@ -53,10 +53,66 @@ impl WaitCondition {
     }
 }
 
+/// `tinc split` 的拆分方向。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitDirection {
+    /// 左右拆分（默认）。
+    Horizontal,
+    /// 上下拆分。
+    Vertical,
+}
+
+impl SplitDirection {
+    /// 从字符串解析拆分方向（支持 `h`/`horizontal`/`right` 与 `v`/`vertical`/`down`）。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "h" | "horiz" | "horizontal" | "right" => Some(Self::Horizontal),
+            "v" | "vert" | "vertical" | "down" => Some(Self::Vertical),
+            _ => None,
+        }
+    }
+
+    /// 返回规范短名称。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Horizontal => "h",
+            Self::Vertical => "v",
+        }
+    }
+}
+
+/// 多窗格 `tinc wait` 的并发等待模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitMode {
+    /// 任意一个窗格满足条件即返回（默认）。
+    Any,
+    /// 等待全部指定窗格均满足条件后汇总返回。
+    All,
+}
+
+impl WaitMode {
+    /// 从字符串解析并发等待模式。
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "any" => Some(Self::Any),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+
+    /// 返回规范名称。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Any => "any",
+            Self::All => "all",
+        }
+    }
+}
+
 /// 单个 IPC 请求（由监听线程解析后发往 `winit` 主线程执行）。
 #[derive(Debug, Clone)]
 pub enum IpcRequest {
-    /// 列出所有窗口、标签与窗格（含 OSC 7501 状态与启发式识别的 Agent）。
+    /// 列出所有窗口、标签与窗格（含 OSC 7501 状态、语义标签与启发式识别的 Agent）。
     List,
     /// 新建终端标签。
     New {
@@ -64,20 +120,30 @@ pub enum IpcRequest {
         cwd: Option<String>,
         /// 可选要运行的命令。
         cmd: Option<String>,
+        /// 可选给新窗格绑定的语义标签。
+        tag: Option<String>,
     },
     /// 拆分指定或活动窗格。
     Split {
-        /// 目标窗格编号（缺省时取活动窗格）。
+        /// 目标窗格编号（缺省时按 `target_tag` 或活动窗格定位）。
         pane: Option<u16>,
+        /// 按语义标签定位待拆分的源窗格。
+        target_tag: Option<String>,
+        /// 拆分方向（默认左右 `Horizontal`）。
+        direction: SplitDirection,
         /// 可选工作目录。
         cwd: Option<String>,
         /// 可选要运行的命令。
         cmd: Option<String>,
+        /// 可选给新拆分窗格绑定的语义标签。
+        tag: Option<String>,
     },
     /// 向指定或活动窗格发送输入文本，可选原子化等待目标状态。
     Send {
-        /// 目标窗格编号（缺省时取活动窗格）。
+        /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
         pane: Option<u16>,
+        /// 按语义标签定位目标窗格。
+        tag: Option<String>,
         /// 要写入 PTY 的原始文本。
         text: String,
         /// 是否在末尾追加回车（`\r`）。
@@ -87,28 +153,56 @@ pub enum IpcRequest {
         /// 等待超时（毫秒）。
         timeout_ms: Option<u64>,
     },
-    /// 事件驱动等待指定或活动窗格达到目标状态。
+    /// 事件驱动等待单个或多个窗格达到目标状态。
     Wait {
-        /// 目标窗格编号（缺省时取活动窗格）。
+        /// 目标窗格编号（单窗格兼容字段）。
         pane: Option<u16>,
+        /// 多个目标窗格编号（非空时覆盖单 `pane`）。
+        panes: Vec<u16>,
+        /// 按语义标签定位单个目标窗格。
+        tag: Option<String>,
+        /// 按语义标签定位多个目标窗格。
+        tags: Vec<String>,
+        /// 多窗格并发等待模式（`any` / `all`）。
+        mode: WaitMode,
         /// 等待条件。
         until: WaitCondition,
         /// 等待超时（毫秒，默认 300000）。
         timeout_ms: Option<u64>,
     },
-    /// 抓取指定或活动窗格的可见屏幕与已缓存历史行。
+    /// 抓取指定或活动窗格的可见屏幕、历史行或最后一条命令块（OSC 133）。
     Capture {
-        /// 目标窗格编号（缺省时取活动窗格）。
+        /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
         pane: Option<u16>,
+        /// 按语义标签定位目标窗格。
+        tag: Option<String>,
         /// 最多返回的行数（默认 200）。
         lines: usize,
+        /// 若为 true 则按 OSC 133 命令块结构化抓取最后一条命令及退出码。
+        last_command: bool,
     },
     /// 切换到并聚焦指定窗格。
     Focus {
         /// 目标窗格编号。
-        pane: u16,
+        pane: Option<u16>,
+        /// 按语义标签定位目标窗格。
+        tag: Option<String>,
     },
-    /// 在 Tinc 内置浮层中预览一张或多张本地高清图片（旁路 CLI 预览）。
+    /// 关闭指定窗格（跳过交互确认框，供自动化编排清理一次性窗格）。
+    Close {
+        /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
+        pane: Option<u16>,
+        /// 按语义标签定位目标窗格。
+        tag: Option<String>,
+    },
+    /// 给指定窗格设置或清除语义标签。
+    Tag {
+        /// 目标窗格编号（缺省时取活动窗格）。
+        pane: Option<u16>,
+        /// 语义标签名（空字符串表示清除标签）。
+        tag: String,
+    },
+    /// 使用系统默认应用打开一张或多张本地图片。
     Preview {
         /// 可选目标窗格编号（用于路由到对应窗口）。
         pane: Option<u16>,
@@ -116,7 +210,7 @@ pub enum IpcRequest {
         paths: Vec<String>,
         /// 可选自定义标题。
         title: Option<String>,
-        /// 若为 true 则关闭当前图片预览浮层。
+        /// 兼容旧参数：若为 true 则直接返回成功。
         close: bool,
     },
 }
@@ -347,17 +441,34 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
         .get("op")
         .and_then(|v| v.as_str())
         .ok_or_else(|| "missing field 'op'".to_owned())?;
+    let parse_pane = |key: &str| {
+        map.get(key)
+            .and_then(|v| v.as_u64())
+            .and_then(|n| u16::try_from(n).ok())
+    };
+    let parse_str = |key: &str| map.get(key).and_then(|v| v.as_str()).map(str::to_owned);
     match cmd {
         "ls" => Ok(IpcRequest::List),
         "new" => Ok(IpcRequest::New {
-            cwd: map.get("cwd").and_then(|v| v.as_str()).map(str::to_owned),
-            cmd: map.get("cmd").and_then(|v| v.as_str()).map(str::to_owned),
+            cwd: parse_str("cwd"),
+            cmd: parse_str("cmd"),
+            tag: parse_str("tag"),
         }),
-        "split" => Ok(IpcRequest::Split {
-            pane: map.get("pane").and_then(|v| v.as_u64()).and_then(|n| u16::try_from(n).ok()),
-            cwd: map.get("cwd").and_then(|v| v.as_str()).map(str::to_owned),
-            cmd: map.get("cmd").and_then(|v| v.as_str()).map(str::to_owned),
-        }),
+        "split" => {
+            let direction = match map.get("direction").and_then(|v| v.as_str()) {
+                Some(s) => SplitDirection::parse(s)
+                    .ok_or_else(|| format!("invalid direction '{s}' (expected h|v)"))?,
+                None => SplitDirection::Horizontal,
+            };
+            Ok(IpcRequest::Split {
+                pane: parse_pane("pane"),
+                target_tag: parse_str("target_tag"),
+                direction,
+                cwd: parse_str("cwd"),
+                cmd: parse_str("cmd"),
+                tag: parse_str("tag"),
+            })
+        }
         "send" => {
             let text = map
                 .get("text")
@@ -374,10 +485,8 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
             };
             let timeout_ms = map.get("timeout_ms").and_then(|v| v.as_u64());
             Ok(IpcRequest::Send {
-                pane: map
-                    .get("pane")
-                    .and_then(|v| v.as_u64())
-                    .and_then(|n| u16::try_from(n).ok()),
+                pane: parse_pane("pane"),
+                tag: parse_str("tag"),
                 text,
                 enter,
                 wait,
@@ -390,12 +499,32 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                     .ok_or_else(|| format!("invalid wait condition '{s}'"))?,
                 None => WaitCondition::Done,
             };
+            let mode = match map.get("mode").and_then(|v| v.as_str()) {
+                Some(s) => WaitMode::parse(s)
+                    .ok_or_else(|| format!("invalid wait mode '{s}' (expected any|all)"))?,
+                None => WaitMode::Any,
+            };
+            let panes = map
+                .get("panes")
+                .and_then(|v| v.as_u64_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|&n| u16::try_from(n).ok())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let tags = map
+                .get("tags")
+                .and_then(|v| v.as_str_array())
+                .map(|arr| arr.to_vec())
+                .unwrap_or_default();
             let timeout_ms = map.get("timeout_ms").and_then(|v| v.as_u64());
             Ok(IpcRequest::Wait {
-                pane: map
-                    .get("pane")
-                    .and_then(|v| v.as_u64())
-                    .and_then(|n| u16::try_from(n).ok()),
+                pane: parse_pane("pane"),
+                panes,
+                tag: parse_str("tag"),
+                tags,
+                mode,
                 until,
                 timeout_ms,
             })
@@ -406,18 +535,39 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                 .and_then(|v| v.as_u64())
                 .map(|n| (n as usize).clamp(1, 5000))
                 .unwrap_or(200);
+            let last_command = map
+                .get("last_command")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             Ok(IpcRequest::Capture {
-                pane: map.get("pane").and_then(|v| v.as_u64()).and_then(|n| u16::try_from(n).ok()),
+                pane: parse_pane("pane"),
+                tag: parse_str("tag"),
                 lines,
+                last_command,
             })
         }
         "focus" => {
-            let pane = map
-                .get("pane")
-                .and_then(|v| v.as_u64())
-                .and_then(|n| u16::try_from(n).ok())
-                .ok_or_else(|| "missing or invalid field 'pane'".to_owned())?;
-            Ok(IpcRequest::Focus { pane })
+            let pane = parse_pane("pane");
+            let tag = parse_str("tag");
+            if pane.is_none() && tag.is_none() {
+                return Err("missing field 'pane' or 'tag'".to_owned());
+            }
+            Ok(IpcRequest::Focus { pane, tag })
+        }
+        "close" => Ok(IpcRequest::Close {
+            pane: parse_pane("pane"),
+            tag: parse_str("tag"),
+        }),
+        "tag" => {
+            let tag = map
+                .get("tag")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "missing field 'tag'".to_owned())?
+                .to_owned();
+            Ok(IpcRequest::Tag {
+                pane: parse_pane("pane"),
+                tag,
+            })
         }
         "preview" => {
             let close = map.get("close").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -430,12 +580,9 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                 return Err("missing field 'paths'".to_owned());
             }
             Ok(IpcRequest::Preview {
-                pane: map
-                    .get("pane")
-                    .and_then(|v| v.as_u64())
-                    .and_then(|n| u16::try_from(n).ok()),
+                pane: parse_pane("pane"),
                 paths,
-                title: map.get("title").and_then(|v| v.as_str()).map(str::to_owned),
+                title: parse_str("title"),
                 close,
             })
         }
@@ -446,7 +593,8 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
 #[derive(Debug)]
 enum JsonVal {
     Str(String),
-    Arr(Vec<String>),
+    StrArr(Vec<String>),
+    NumArr(Vec<u64>),
     Num(u64),
     Bool(bool),
     Null,
@@ -461,7 +609,13 @@ impl JsonVal {
     }
     fn as_str_array(&self) -> Option<&[String]> {
         match self {
-            Self::Arr(v) => Some(v.as_slice()),
+            Self::StrArr(v) => Some(v.as_slice()),
+            _ => None,
+        }
+    }
+    fn as_u64_array(&self) -> Option<&[u64]> {
+        match self {
+            Self::NumArr(v) => Some(v.as_slice()),
             _ => None,
         }
     }
@@ -505,7 +659,7 @@ fn parse_flat_json_object(s: &str) -> Result<std::collections::BTreeMap<String, 
         skip_ws(&mut chars);
         let val = match chars.peek().copied() {
             Some('"') => JsonVal::Str(parse_json_str(&mut chars)?),
-            Some('[') => JsonVal::Arr(parse_json_str_array(&mut chars)?),
+            Some('[') => parse_json_array(&mut chars)?,
             Some('t') => {
                 consume_lit(&mut chars, "true")?;
                 JsonVal::Bool(true)
@@ -544,9 +698,9 @@ fn parse_flat_json_object(s: &str) -> Result<std::collections::BTreeMap<String, 
     Ok(map)
 }
 
-fn parse_json_str_array(
+fn parse_json_array(
     chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-) -> Result<Vec<String>, String> {
+) -> Result<JsonVal, String> {
     let skip_ws = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
         while it.peek().is_some_and(|c| c.is_whitespace()) {
             it.next();
@@ -555,13 +709,41 @@ fn parse_json_str_array(
     if chars.next() != Some('[') {
         return Err("expected '['".to_owned());
     }
+    skip_ws(chars);
+    if chars.peek() == Some(&']') {
+        chars.next();
+        return Ok(JsonVal::StrArr(Vec::new()));
+    }
+    if chars.peek().is_some_and(|c| c.is_ascii_digit()) {
+        let mut nums = Vec::new();
+        loop {
+            skip_ws(chars);
+            let mut num = String::new();
+            while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
+                num.push(chars.next().unwrap_or('0'));
+            }
+            if num.is_empty() {
+                return Err("expected number in array".to_owned());
+            }
+            let n = num.parse::<u64>().map_err(|_| "invalid number".to_owned())?;
+            nums.push(n);
+            skip_ws(chars);
+            match chars.peek().copied() {
+                Some(',') => {
+                    chars.next();
+                }
+                Some(']') => {
+                    chars.next();
+                    break;
+                }
+                _ => return Err("expected ',' or ']'".to_owned()),
+            }
+        }
+        return Ok(JsonVal::NumArr(nums));
+    }
     let mut out = Vec::new();
     loop {
         skip_ws(chars);
-        if chars.peek() == Some(&']') {
-            chars.next();
-            break;
-        }
         out.push(parse_json_str(chars)?);
         skip_ws(chars);
         match chars.peek().copied() {
@@ -575,7 +757,7 @@ fn parse_json_str_array(
             _ => return Err("expected ',' or ']'".to_owned()),
         }
     }
-    Ok(out)
+    Ok(JsonVal::StrArr(out))
 }
 
 fn consume_lit(
