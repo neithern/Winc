@@ -21,6 +21,8 @@ pub enum MenuCommand {
     ToggleZoomPane,
     /// 开关当前标签的广播输入（`⌥⌘I`）。
     ToggleBroadcastInput,
+    /// 显示或隐藏全局下拉终端。
+    ToggleQuickTerminal,
     /// 关闭当前窗格或标签（`⌘W`）。
     ClosePane,
     /// 关闭当前窗口（`⇧⌘W`）。
@@ -142,6 +144,7 @@ impl MenuCommand {
             Self::SplitDown => 33,
             Self::ToggleZoomPane => 34,
             Self::ToggleBroadcastInput => 39,
+            Self::ToggleQuickTerminal => 40,
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
@@ -281,6 +284,7 @@ impl MenuCommand {
             37 => Self::FocusPaneUp,
             38 => Self::FocusPaneDown,
             39 => Self::ToggleBroadcastInput,
+            40 => Self::ToggleQuickTerminal,
             _ => return None,
         })
     }

@@ -333,6 +333,8 @@ impl TincApp {
                                 self.set_focus(Focus::Terminal);
                             }
                             self.prefs.save();
+                            self.apply_window_appearance();
+                            (self.notify_config)();
                             self.request_redraw();
                         }
                         settings::HitEffect::FocusSearch => {
