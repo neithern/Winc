@@ -1,7 +1,7 @@
 //! 面向 AI Agent 与自动化脚本的 `tinc` CLI 子命令。
 //!
 //! 当命令行首参命中子命令（`ls`、`new`、`split`、`send`、`wait`、`capture`、`focus`、`close`、
-//! `tag`、`status`、`hooks`、`skill`、`--help`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
+//! `tag`、`status`、`hooks`、`skill`、`--help`、`--version`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -30,6 +30,10 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "status" => Some(cmd_status(&args[1..])),
         "hooks" => Some(cmd_hooks(&args[1..])),
         "skill" => Some(cmd_skill(&args[1..])),
+        "--version" | "-v" | "-V" | "version" => {
+            println!("tinc {}", winc_version::VERSION);
+            Some(ExitCode::SUCCESS)
+        }
         "--help" | "-h" | "help" => {
             print_help();
             Some(ExitCode::SUCCESS)
@@ -38,13 +42,13 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
     }
 }
 
-fn print_help() {
-    println!(
-        "\
+pub(crate) const HELP_TEXT: &str = "\
 Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
 
 用法:
   tinc                                启动 Tinc 图形界面
+  tinc --version | -v                 显示 Tinc 版本号
+  tinc --help | -h                    显示此帮助信息
   tinc ls [--json]                    列出所有窗口、标签与窗格（含 tag、OSC 7501 状态与 Agent 识别）
   tinc new [--cwd <dir>] [--cmd <c>] [--tag <name>]
                                       新建终端标签（可选绑定语义标签）
@@ -71,8 +75,21 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
                                       输出或安装 Agent Skill 文档（支持 claude/codex/gemini/opencode/copilot/cursor/qwen/kimi/aider/goose/amp/crush/droid/cline/kiro/openhands/dsh/pi/pig）
 
 环境变量（在 Tinc 终端内自动注入）:
-  TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE"
-    );
+  TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE";
+
+fn print_help() {
+    println!("{HELP_TEXT}");
+}
+
+/// 生成新版本首次启动时写入终端的欢迎帮助字节流（使用 `\r\n` 换行）。
+pub(crate) fn welcome_help_replay() -> Vec<u8> {
+    let mut out = format!("\x1b[1mTinc v{}\x1b[0m\r\n\r\n", winc_version::VERSION);
+    for line in HELP_TEXT.lines() {
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out.push_str("\r\n");
+    out.into_bytes()
 }
 
 fn default_pane() -> Option<u16> {

@@ -129,10 +129,17 @@ pub struct TincShell {
     themes: Arc<Themes>,
     font_system: Option<FontSystem>,
     initial_state: Option<TincState>,
+    show_welcome_help: bool,
 }
 
 impl TincShell {
     fn new(proxy: EventLoopProxy<TincEvent>, config: Config, themes: Arc<Themes>) -> Self {
+        let mut state = TincState::load();
+        let show_welcome_help = state.last_version.as_deref() != Some(winc_version::VERSION);
+        if show_welcome_help {
+            state.last_version = Some(winc_version::VERSION.to_owned());
+            state.save();
+        }
         Self {
             proxy,
             windows: Vec::new(),
@@ -144,7 +151,8 @@ impl TincShell {
             prefs: crate::app::settings::TincPrefs::load(),
             themes,
             font_system: None,
-            initial_state: Some(TincState::load()),
+            initial_state: Some(state),
+            show_welcome_help,
         }
     }
 
@@ -211,6 +219,9 @@ impl TincShell {
         );
         app.is_quick_terminal = quick;
         app.prefs = self.prefs.clone();
+        if !quick && std::mem::take(&mut self.show_welcome_help) {
+            app.set_welcome_help_replay(crate::cli::welcome_help_replay());
+        }
         #[allow(unused_mut)]
         let mut attrs = Window::default_attributes()
             .with_title("Tinc")

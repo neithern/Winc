@@ -44,6 +44,8 @@ pub(crate) struct SavedTab {
 /// Tinc 独立会话状态。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TincState {
+    /// 上次启动并展示过版本欢迎帮助的 Tinc 版本号。
+    pub last_version: Option<String>,
     /// 上次记录的窗口大小、位置与最大化状态（对齐 Winc `WindowFrame`）。
     pub window: Option<WindowFrame>,
     /// 活动标签下标。
@@ -72,6 +74,12 @@ impl TincState {
         let Some(obj) = json.as_object() else {
             return Self::default();
         };
+        let last_version = obj
+            .get("lastVersion")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let window = parse_window_frame(obj);
         let active = obj
             .get("active")
@@ -139,6 +147,7 @@ impl TincState {
             }
         }
         Self {
+            last_version,
             window,
             active: active.min(tabs.len().saturating_sub(1)),
             tabs,
@@ -154,6 +163,9 @@ impl TincState {
             let _ = std::fs::create_dir_all(parent);
         }
         let mut out = String::from("{\n");
+        if let Some(ver) = self.last_version.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!("  \"lastVersion\": {},\n", json_string(ver)));
+        }
         if let Some(frame) = self.window {
             out.push_str("  \"window\": {\n");
             if let Some((x, y)) = frame.position {
