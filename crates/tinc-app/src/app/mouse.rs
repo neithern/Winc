@@ -9,7 +9,8 @@ impl TincApp {
         Some(match hit {
             HeaderHit::New => ("新建终端", Some(if mac { "⌘T" } else { "Ctrl+Shift+T" })),
             HeaderHit::ConnectMenu => ("连接到 SSH 主机", None),
-            HeaderHit::Split => ("拆分终端", Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
+            HeaderHit::Split => ("向右拆分终端（⇧⌘D 向下拆分）", Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
+            HeaderHit::ZoomPane => ("还原分屏布局", Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" })),
             HeaderHit::Find => ("查找", Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
             HeaderHit::Close(_) => ("关闭标签", Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
             HeaderHit::FindPrev => ("上一处", Some("⇧↩")),
@@ -110,8 +111,11 @@ impl TincApp {
             }
         } else if matches!(self.drag, Drag::Tab { active: true, .. }) {
             CursorIcon::Grabbing
-        } else if self.hover_split.is_some() || matches!(self.drag, Drag::Split(_)) {
-            CursorIcon::ColResize
+        } else if let Some(idx) = self.active_split() {
+            match self.split_divider_axis(idx) {
+                Some(SplitAxis::Vertical) => CursorIcon::RowResize,
+                _ => CursorIcon::ColResize,
+            }
         } else if self.hover.is_some()
             || self.hover_band.is_some()
             || self.hover_sticky
@@ -149,7 +153,7 @@ impl TincApp {
         }
         match self.drag {
             Drag::Split(index) => {
-                self.drag_split(index, x);
+                self.drag_split(index, x, y);
                 return;
             }
             Drag::Scrollbar => {
@@ -173,6 +177,9 @@ impl TincApp {
                         && x < prev.x + prev.w * 0.5
                     {
                         self.tabs.swap(index, index - 1);
+                        if index < self.split_layouts.len() {
+                            self.split_layouts.swap(index, index - 1);
+                        }
                         index -= 1;
                         self.active = index;
                     } else if index + 1 < self.tabs.len()
@@ -180,6 +187,9 @@ impl TincApp {
                         && x > next.x + next.w * 0.5
                     {
                         self.tabs.swap(index, index + 1);
+                        if index + 1 < self.split_layouts.len() {
+                            self.split_layouts.swap(index, index + 1);
+                        }
                         index += 1;
                         self.active = index;
                     }
@@ -467,6 +477,7 @@ impl TincApp {
                     HeaderHit::New => self.new_tab(Vec::new()),
                     HeaderHit::ConnectMenu => self.show_connect_menu(rect.x, rect.bottom() + 2.0),
                     HeaderHit::Split => self.split_active_tab(),
+                    HeaderHit::ZoomPane => self.toggle_zoom_pane(),
                     HeaderHit::Find => {
                         if self.find.is_some() {
                             self.close_find();
@@ -544,8 +555,8 @@ impl TincApp {
                 return;
             }
             if let Some(tab) = self.tabs.get(self.active) {
-                let rects = self.pane_rects(tab);
-                if let Some(at) = rects.iter().position(|r| r.contains(x, y))
+                let rects = self.pane_rects_opt(self.active, tab);
+                if let Some(at) = rects.iter().position(|r| r.is_some_and(|r| r.contains(x, y)))
                     && at != tab.pane_at()
                 {
                     self.focus_pane(at);
@@ -585,17 +596,21 @@ impl TincApp {
                 return;
             }
             if let Some(block_idx) = self.band_at(x, y) {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
-                    if self.modifiers.shift_key() {
-                        if tab.select_output(block_idx) {
-                            self.request_redraw();
-                        }
-                    } else if let Some(block) = tab.blocks.get(block_idx) {
-                        let id = block.id;
-                        let folded = !tab.folded.contains(&id);
-                        tab.set_folded(id, folded);
+                if self.modifiers.shift_key() {
+                    if self
+                        .tabs
+                        .get_mut(self.active)
+                        .is_some_and(|tab| tab.select_output(block_idx))
+                    {
                         self.request_redraw();
                     }
+                } else if let Some(tab) = self.tabs.get_mut(self.active)
+                    && let Some(block) = tab.blocks.get(block_idx)
+                {
+                    let id = block.id;
+                    let folded = !tab.folded.contains(&id);
+                    tab.set_folded(id, folded);
+                    self.request_redraw();
                 }
                 return;
             }

@@ -74,12 +74,29 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let find = Rect::new(width - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
     let split = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(split.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
-    let room = (connect.x - TAB_GAP - BUTTON - TAB_GAP - left).max(0.0);
+    let zoomed_pill = app.active_tab_zoomed().map(|(cur, total)| {
+        let text = format!("放大 {cur}/{total}");
+        let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
+        let pw = (tw + 14.0).ceil();
+        let rect = Rect::new(connect.x - TAB_GAP - pw, button_y, pw, BUTTON);
+        (rect, text)
+    });
+    let right_edge = zoomed_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
+    let room = (right_edge - TAB_GAP - BUTTON - TAB_GAP - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
 
     let mut hits = Vec::new();
     let new_x = draw_header_tabs(app, frame, area, y, &mut hits);
+
+    if let Some((pill, text)) = zoomed_pill {
+        let hovered = app.hover == Some(HeaderHit::ZoomPane);
+        let fill = if hovered { p.accent } else { p.accent.alpha(0.18) };
+        let fg = if hovered { p.editor_bg } else { p.accent };
+        frame.rect_clipped(pill, RADIUS_ROW, fill, header);
+        ui_text_small(frame, app, pill.x + 7.0, pill, &text, fg, header);
+        hits.push((pill, HeaderHit::ZoomPane));
+    }
 
     let new = Rect::new(new_x, button_y, BUTTON, BUTTON);
     draw_button(frame, p, new, header, app.hover == Some(HeaderHit::New), false);
@@ -387,13 +404,16 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
     let Some(tab) = app.tabs.get(app.active) else {
         return;
     };
-    let rects = app.pane_rects(tab);
+    let (rects, dividers) = app.active_pane_layout();
     let focused_at = tab.pane_at();
     let pane_count = tab.pane_count();
     let active_split = app.active_split();
+    let zoomed = app.active_tab_zoomed().is_some();
 
     for i in 0..pane_count {
-        let rect = rects.get(i).copied().unwrap_or(body);
+        let Some(rect) = rects.get(i).copied().flatten() else {
+            continue;
+        };
         let is_active_pane = i == focused_at;
         let pane_focused = app.focused && is_active_pane && app.focus == Focus::Terminal;
         let (ime_cursor, restart_hit) = draw_pane(app, frame, i, rect, is_active_pane, pane_focused);
@@ -403,15 +423,17 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
         if let Some(button) = restart_hit {
             app.header_hits.push((button, HeaderHit::Restart));
         }
-        if i + 1 < pane_count {
-            let line = Rect::new(rect.right(), body.y, DIVIDER, body.h);
-            let color = if active_split == Some(i) {
-                p.accent
-            } else {
-                p.border
-            };
-            frame.rect(line, color);
+        if zoomed && is_active_pane {
+            frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.accent, rect);
         }
+    }
+    for div in dividers {
+        let color = if active_split == Some(div.index) {
+            p.accent
+        } else {
+            p.border
+        };
+        frame.rect(div.rect, color);
     }
 }
 

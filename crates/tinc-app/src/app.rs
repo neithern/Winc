@@ -8,6 +8,9 @@ mod hc_ops;
 mod keyboard;
 mod ipc_ops;
 use ipc_ops::effective_status;
+/// 嵌套二叉分屏布局树与单窗格最大化。
+pub(crate) mod layout;
+use layout::{PaneDir, SplitAxis, SplitDivider, TabLayout};
 mod menu_ops;
 mod mouse;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
@@ -159,7 +162,7 @@ enum OptionSide {
 #[derive(Debug, Clone)]
 pub(crate) struct PendingSpawn {
     pub cwd: Vec<u8>,
-    pub split_into: Option<u16>,
+    pub split_into: Option<(u16, SplitAxis)>,
     pub shell: Option<(String, Vec<String>)>,
 }
 
@@ -167,12 +170,8 @@ pub(crate) struct PendingSpawn {
 const PAD: f32 = 8.0;
 /// 网格左侧留给命令块色带的留白（逻辑像素）。
 const GUTTER: f32 = 14.0;
-/// 拆分窗格之间的分隔线宽度（逻辑像素）。
-const DIVIDER: f32 = 1.0;
 /// 分隔线两侧可拖动热区（逻辑像素）。
 const SPLIT_GRIP: f32 = 4.0;
-/// 拆分窗格最小宽度（逻辑像素）。
-const PANE_MIN: f32 = 80.0;
 /// 默认回滚缓冲行数。
 const SCROLLBACK: u32 = 10_000;
 /// 单次输入消息上限（1 MiB）。
@@ -239,6 +238,8 @@ pub(crate) enum HeaderHit {
     ConnectMenu,
     /// 拆分终端按钮。
     Split,
+    /// 顶栏单窗格放大还原胶囊按钮。
+    ZoomPane,
     /// 查找按钮（放大镜）。
     Find,
     /// 终端退出后的「重新启动」按钮。
@@ -488,6 +489,8 @@ pub struct TincApp {
     pub(crate) crashed: bool,
     /// 已打开的终端标签。
     pub(crate) tabs: Vec<TermTab>,
+    /// 与 `tabs` 平行维护的嵌套分屏布局树与单窗格最大化状态。
+    pub(crate) split_layouts: Vec<TabLayout>,
     /// 当前活动标签下标。
     pub active: usize,
     /// 待新建的终端队列。
@@ -648,6 +651,7 @@ impl TincApp {
             ready: false,
             crashed: false,
             tabs: Vec::new(),
+            split_layouts: Vec::new(),
             active: 0,
             pending_spawns,
             restore_state,
@@ -928,9 +932,10 @@ impl TincApp {
     pub fn save_state(&mut self) {
         let window = self.window_frame_now();
         let mut saved_tabs = Vec::new();
-        for tab in &self.tabs {
-            let panes = tab
-                .split_order()
+        for (ti, tab) in self.tabs.iter().enumerate() {
+            let ordered = tab.split_order();
+            let pane_ids: Vec<u16> = ordered.iter().map(|p| p.id).collect();
+            let panes = ordered
                 .into_iter()
                 .map(|p| {
                     let hp = self.hc_panes.get(&p.id);
@@ -944,10 +949,15 @@ impl TincApp {
                     }
                 })
                 .collect();
+            let layout = self
+                .split_layouts
+                .get(ti)
+                .and_then(|l| l.root.to_saved(&pane_ids));
             saved_tabs.push(state::SavedTab {
                 name: tab.name.clone(),
                 panes,
                 pane_at: tab.pane_at(),
+                layout,
             });
         }
         let snapshot = state::TincState {
@@ -1292,7 +1302,7 @@ impl TincApp {
                             .any(|&(_, t, k)| t == id && k == ReqKind::Copy);
                         if !still_waiting
                             && let Some(text) = self
-                                .pane_by_id_mut(id)
+                                .pane_by_id(id)
                                 .and_then(|tab| tab.selected_text_lossy())
                             && let Some(cb) = &mut self.clipboard
                         {
@@ -1569,6 +1579,7 @@ impl TincApp {
                 .map(|t| t.cwd.clone())
                 .unwrap_or_default();
             self.tabs.clear();
+            self.split_layouts.clear();
             self.active = 0;
             self.pending_spawns.push(PendingSpawn {
                 cwd,
@@ -1625,6 +1636,9 @@ impl TincApp {
             *slot = fresh;
         }
         put_group(&mut self.tabs, self.active, all, at);
+        if let Some(layout) = self.split_layouts.get_mut(self.active) {
+            layout.replace_pane(old_id, new_id);
+        }
         self.requests.retain(|&(_, tid, _)| tid != old_id);
         self.request_redraw();
     }
@@ -1706,8 +1720,17 @@ impl TincApp {
         }
     }
 
-    /// 拆分当前标签（左右分屏）。
+    /// 拆分当前标签（左右分屏，`⌘D`）。
     pub fn split_active_tab(&mut self) {
+        self.split_active_tab_axis(SplitAxis::Horizontal);
+    }
+
+    /// 拆分当前标签（上下分屏，`⇧⌘D`）。
+    pub fn split_active_tab_down(&mut self) {
+        self.split_active_tab_axis(SplitAxis::Vertical);
+    }
+
+    fn split_active_tab_axis(&mut self, axis: SplitAxis) {
         self.finish_rename(true);
         let Some(tab) = self.tabs.get(self.active) else {
             self.new_tab(Vec::new());
@@ -1716,12 +1739,65 @@ impl TincApp {
         let (id, cwd) = (tab.id, tab.cwd.clone());
         self.pending_spawns.push(PendingSpawn {
             cwd,
-            split_into: Some(id),
+            split_into: Some((id, axis)),
             shell: None,
         });
         self.start_helper();
         self.flush_spawns();
         self.request_redraw();
+    }
+
+    /// 临时最大化当前活动窗格，或从最大化状态还原分屏布局（`⇧⌘↩`）。
+    pub fn toggle_zoom_pane(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.pane_count() < 2 {
+            return;
+        }
+        let active_id = tab.id;
+        let Some(layout) = self.split_layouts.get_mut(self.active) else {
+            return;
+        };
+        if layout.zoomed == Some(active_id) {
+            layout.zoomed = None;
+        } else {
+            layout.zoomed = Some(active_id);
+        }
+        self.sync_terminal_sizes();
+        self.request_redraw();
+    }
+
+    /// 按屏幕几何方向（`⌥⌘←/→/↑/↓`）在当前标签的拆分窗格间移动焦点。
+    pub(crate) fn focus_pane_dir(&mut self, dir: PaneDir) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.pane_count() < 2 {
+            return;
+        }
+        let pane_order: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
+        let current_id = tab.id;
+        let body = self.body_rect();
+        let next = self
+            .split_layouts
+            .get(self.active)
+            .and_then(|l| l.neighbor_in_dir(body, &pane_order, current_id, dir));
+        if let Some(at) = next {
+            self.focus_pane(at);
+        }
+    }
+
+    /// 若当前活动标签正处于单窗格放大状态，返回 `(当前窗格序号从1起, 总窗格数)`。
+    pub(crate) fn active_tab_zoomed(&self) -> Option<(usize, usize)> {
+        let tab = self.tabs.get(self.active)?;
+        let total = tab.pane_count();
+        let layout = self.split_layouts.get(self.active)?;
+        if layout.is_zoomed(total) {
+            Some((tab.pane_at() + 1, total))
+        } else {
+            None
+        }
     }
 
     /// 打开窗口内非阻塞确认浮层（替代 `NSAlert::runModal`，避免 `winit` 回调重入）。
@@ -1775,27 +1851,23 @@ impl TincApp {
                 self.should_close = true;
             }
             ConfirmAction::Paste { pane, text } => {
-                if let Some(modes) = self
-                    .tabs
-                    .iter()
-                    .flat_map(|t| t.panes())
-                    .find(|p| p.id == pane)
-                    .map(|p| p.modes)
-                {
+                let modes = self.pane_by_id(pane).map(|p| p.modes);
+                if let Some(modes) = modes {
                     let mut bytes = Vec::new();
                     input::paste(&text, modes, &mut bytes);
-                    if !bytes.is_empty()
-                        && let Some(client) = &self.client
-                    {
-                        let mut rest = bytes.len() as u64;
-                        for chunk in bytes.chunks(INPUT_CHUNK) {
-                            rest -= chunk.len() as u64;
-                            client.send(&ToHelper::Input {
-                                tab: pane,
-                                bytes: chunk.to_vec(),
-                                rest,
-                            });
+                    if !bytes.is_empty() {
+                        if let Some(client) = &self.client {
+                            let mut rest = bytes.len() as u64;
+                            for chunk in bytes.chunks(INPUT_CHUNK) {
+                                rest -= chunk.len() as u64;
+                                client.send(&ToHelper::Input {
+                                    tab: pane,
+                                    bytes: chunk.to_vec(),
+                                    rest,
+                                });
+                            }
                         }
+                        self.request_redraw_with(perf::RedrawCause::Input);
                     }
                 }
             }
@@ -1902,6 +1974,9 @@ impl TincApp {
         if let Some(pos) = all.iter().position(|t| t.id == id) {
             all.remove(pos);
             if all.is_empty() {
+                if index < self.split_layouts.len() {
+                    self.split_layouts.remove(index);
+                }
                 if self.active >= self.tabs.len() {
                     self.active = self.tabs.len().saturating_sub(1);
                 }
@@ -1912,6 +1987,9 @@ impl TincApp {
                     at.min(all.len() - 1)
                 };
                 put_group(&mut self.tabs, index, all, next_at);
+                if let Some(layout) = self.split_layouts.get_mut(index) {
+                    layout.remove_pane(id);
+                }
             }
         }
         self.requests.retain(|&(_, tab_id, _)| tab_id != id);
@@ -1991,8 +2069,16 @@ impl TincApp {
         if at >= tab.pane_count() || at == tab.pane_at() {
             return;
         }
+        let was_zoomed = self
+            .split_layouts
+            .get_mut(self.active)
+            .and_then(|l| l.zoomed.take())
+            .is_some();
         let (all, _) = take_group(&mut self.tabs, self.active);
         put_group(&mut self.tabs, self.active, all, at);
+        if was_zoomed {
+            self.sync_terminal_sizes();
+        }
         self.request_redraw();
     }
 
@@ -2382,8 +2468,20 @@ impl TincApp {
                 panes.push(pane);
             }
             if !panes.is_empty() {
+                let pane_ids: Vec<u16> = panes.iter().map(|p| p.id).collect();
+                let shares: Vec<(u16, f32)> = panes.iter().map(|p| (p.id, p.share)).collect();
+                let layout = saved_tab
+                    .layout
+                    .as_ref()
+                    .and_then(|saved| layout::SplitNode::from_saved(saved, &pane_ids))
+                    .map(|root| TabLayout {
+                        root,
+                        zoomed: None,
+                    })
+                    .unwrap_or_else(|| TabLayout::from_horizontal_panes(&shares));
                 let index = self.tabs.len();
                 put_group(&mut self.tabs, index, panes, saved_tab.pane_at);
+                self.split_layouts.push(layout);
             }
         }
         if !self.tabs.is_empty() {
@@ -2469,16 +2567,22 @@ impl TincApp {
             let mut tab = TermTab::new(id, size);
             tab.cwd = cwd;
             tab.shell = explicit_label;
-            if let Some(parent_id) = req.split_into
+            if let Some((parent_id, axis)) = req.split_into
                 && let Some(index) = self
                     .tabs
                     .iter()
                     .position(|t| t.panes().any(|pane| pane.id == parent_id))
             {
                 insert_pane(&mut self.tabs, index, tab);
+                if let Some(layout) = self.split_layouts.get_mut(index) {
+                    layout.split_pane(parent_id, id, axis);
+                } else {
+                    self.split_layouts.push(TabLayout::single(id));
+                }
                 self.active = index;
             } else {
                 self.tabs.push(tab);
+                self.split_layouts.push(TabLayout::single(id));
                 self.active = self.tabs.len() - 1;
             }
         }
@@ -2593,32 +2697,41 @@ impl TincApp {
         Rect::new(0.0, TOP_BAR, w.max(0.0), (h - TOP_BAR).max(0.0))
     }
 
-    pub(crate) fn pane_rects(&self, tab: &TermTab) -> Vec<Rect> {
+    /// 计算第 `index` 个标签各窗格的可选矩形（放大模式下隐藏窗格为 `None`）。
+    pub(crate) fn pane_rects_opt(&self, index: usize, tab: &TermTab) -> Vec<Option<Rect>> {
         let body = self.body_rect();
-        let shares = tab.pane_shares();
-        let n = shares.len().max(1);
-        let gaps = DIVIDER * (n - 1) as f32;
-        let room = (body.w - gaps).max(0.0);
-        let total: f32 = shares.iter().sum();
-        let mut x = body.x;
-        (0..n)
-            .map(|i| {
-                let last = i + 1 == n;
-                let w = if last {
-                    (body.right() - x).max(0.0)
-                } else {
-                    let frac = if total > 0.0 {
-                        shares[i] / total
-                    } else {
-                        1.0 / n as f32
-                    };
-                    (room * frac).floor()
-                };
-                let rect = Rect::new(x, body.y, w, body.h);
-                x += w + DIVIDER;
-                rect
-            })
-            .collect()
+        let pane_order: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
+        if let Some(layout) = self.split_layouts.get(index) {
+            layout.compute(body, &pane_order).0
+        } else {
+            let shares: Vec<(u16, f32)> = tab
+                .split_order()
+                .into_iter()
+                .map(|p| (p.id, p.share))
+                .collect();
+            TabLayout::from_horizontal_panes(&shares)
+                .compute(body, &pane_order)
+                .0
+        }
+    }
+
+    /// 计算当前活动标签各窗格的可选矩形与所有可交互分隔线。
+    pub(crate) fn active_pane_layout(&self) -> (Vec<Option<Rect>>, Vec<SplitDivider>) {
+        let body = self.body_rect();
+        let Some(tab) = self.tabs.get(self.active) else {
+            return (Vec::new(), Vec::new());
+        };
+        let pane_order: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
+        if let Some(layout) = self.split_layouts.get(self.active) {
+            layout.compute(body, &pane_order)
+        } else {
+            let shares: Vec<(u16, f32)> = tab
+                .split_order()
+                .into_iter()
+                .map(|p| (p.id, p.share))
+                .collect();
+            TabLayout::from_horizontal_panes(&shares).compute(body, &pane_order)
+        }
     }
 
     /// 吸顶命令行条的位置（紧贴窗格顶部，与 Winc `terminal_sticky_band` 一致）。
@@ -2657,72 +2770,49 @@ impl TincApp {
         Some(Rect::new(card.right() - 6.0, thumb_y, 4.0, thumb_h))
     }
 
-    fn split_dividers(&self) -> Vec<Rect> {
-        let Some(tab) = self.tabs.get(self.active).filter(|t| t.pane_count() > 1) else {
-            return Vec::new();
-        };
-        let body = self.body_rect();
-        let rects = self.pane_rects(tab);
-        rects
-            .windows(2)
-            .map(|pair| Rect::new(pair[0].right(), body.y, DIVIDER, body.h))
-            .collect()
+    fn split_dividers(&self) -> Vec<SplitDivider> {
+        self.active_pane_layout().1
+    }
+
+    /// 返回第 `index` 条分隔线的方向轴，用于切换左右/上下调整光标。
+    pub(super) fn split_divider_axis(&self, index: usize) -> Option<SplitAxis> {
+        self.split_dividers().get(index).map(|d| d.axis)
     }
 
     fn split_at(&self, x: f32, y: f32) -> Option<usize> {
-        self.split_dividers().iter().position(|line| {
-            Rect::new(line.x - SPLIT_GRIP, line.y, line.w + 2.0 * SPLIT_GRIP, line.h)
-                .contains(x, y)
+        self.split_dividers().iter().position(|div| {
+            let r = div.rect;
+            let hit = match div.axis {
+                SplitAxis::Horizontal => {
+                    Rect::new(r.x - SPLIT_GRIP, r.y, r.w + 2.0 * SPLIT_GRIP, r.h)
+                }
+                SplitAxis::Vertical => {
+                    Rect::new(r.x, r.y - SPLIT_GRIP, r.w, r.h + 2.0 * SPLIT_GRIP)
+                }
+            };
+            hit.contains(x, y)
         })
     }
 
-    fn drag_split(&mut self, index: usize, x: f32) {
-        let Some(tab) = self.tabs.get(self.active) else {
+    fn drag_split(&mut self, index: usize, x: f32, y: f32) {
+        let body = self.body_rect();
+        let Some(layout) = self.split_layouts.get_mut(self.active) else {
             return;
         };
-        let mut shares = tab.pane_shares();
-        if index + 1 >= shares.len() {
-            return;
+        if layout.drag_divider(index, x, y, body) {
+            self.sync_terminal_sizes();
+            self.request_redraw();
         }
-        let rects = self.pane_rects(tab);
-        let start = rects[index].x;
-        let end = rects[index + 1].right();
-        let total_w = end - start - DIVIDER;
-        if total_w < PANE_MIN * 2.0 {
-            return;
-        }
-        let first = (x - start).clamp(PANE_MIN, total_w - PANE_MIN);
-        let pair = shares[index] + shares[index + 1];
-        shares[index] = pair * first / total_w;
-        shares[index + 1] = pair - shares[index];
-        self.apply_pane_shares(&shares);
     }
 
     fn reset_split(&mut self, index: usize) {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(layout) = self.split_layouts.get_mut(self.active) else {
             return;
         };
-        let mut shares = tab.pane_shares();
-        if index + 1 >= shares.len() {
-            return;
+        if layout.reset_divider(index) {
+            self.sync_terminal_sizes();
+            self.request_redraw();
         }
-        let half = (shares[index] + shares[index + 1]) / 2.0;
-        shares[index] = half;
-        shares[index + 1] = half;
-        self.apply_pane_shares(&shares);
-    }
-
-    fn apply_pane_shares(&mut self, shares: &[f32]) {
-        if self.active >= self.tabs.len() {
-            return;
-        }
-        let (mut all, at) = take_group(&mut self.tabs, self.active);
-        for (pane, &share) in all.iter_mut().zip(shares) {
-            pane.share = share;
-        }
-        put_group(&mut self.tabs, self.active, all, at);
-        self.sync_terminal_sizes();
-        self.request_redraw();
     }
 
     fn active_pane_rect(&self) -> Rect {
@@ -2730,9 +2820,9 @@ impl TincApp {
         let Some(tab) = self.tabs.get(self.active) else {
             return body;
         };
-        self.pane_rects(tab)
+        self.pane_rects_opt(self.active, tab)
             .get(tab.pane_at())
-            .copied()
+            .and_then(|r| *r)
             .unwrap_or(body)
     }
 
@@ -2771,14 +2861,14 @@ impl TincApp {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
-        let rects = self.pane_rects(tab);
+        let rects = self.pane_rects_opt(self.active, tab);
         let order: Vec<(u16, Size)> = tab
             .split_order()
             .into_iter()
             .enumerate()
-            .map(|(i, pane)| {
-                let rect = rects.get(i).copied().unwrap_or_else(|| self.body_rect());
-                (pane.id, self.grid_size_for(rect))
+            .filter_map(|(i, pane)| {
+                let rect = rects.get(i).and_then(|r| *r)?;
+                Some((pane.id, self.grid_size_for(rect)))
             })
             .collect();
         for (id, size) in order {
