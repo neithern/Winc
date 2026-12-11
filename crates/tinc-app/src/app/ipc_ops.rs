@@ -471,22 +471,49 @@ fn ipc_cmd_shell(cmd: &str) -> (String, Vec<String>) {
     (prog, vec!["-lc".to_owned(), cmd.to_owned()])
 }
 
-/// 根据前台进程名或窗口标题轻量识别常见 AI Agent CLI。
+/// 根据前台进程名或窗口标题轻量识别常见 AI Agent CLI（按词边界匹配，避免 `pi`/`amp` 等短名误判）。
 fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
-    const AGENTS: &[&str] = &["claude", "codex", "gemini", "opencode", "aider", "copilot"];
-    let proc_lower = tab.process.to_ascii_lowercase();
-    for &agent in AGENTS {
-        if proc_lower.contains(agent) {
-            return Some(agent);
+    const AGENTS: &[&str] = &[
+        "claude",
+        "codex",
+        "gemini",
+        "opencode",
+        "copilot",
+        "cursor-agent",
+        "qwen",
+        "kimi",
+        "aider",
+        "goose",
+        "amp",
+        "crush",
+        "droid",
+        "cline",
+        "kiro-cli",
+        "kiro",
+        "openhands",
+        "antigravity",
+        "deepseek",
+        "dsh",
+        "pig",
+        "pi",
+    ];
+    let match_text = |text: &str| -> Option<&'static str> {
+        let lower = text.to_ascii_lowercase();
+        for &agent in AGENTS {
+            if agent.contains('-') {
+                if lower.contains(agent) {
+                    return Some(agent);
+                }
+            } else if lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|tok| tok == agent)
+            {
+                return Some(agent);
+            }
         }
-    }
-    let title_lower = tab.title.to_ascii_lowercase();
-    for &agent in AGENTS {
-        if title_lower.contains(agent) {
-            return Some(agent);
-        }
-    }
-    None
+        None
+    };
+    match_text(&tab.process).or_else(|| match_text(&tab.title))
 }
 
 /// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent 做轻量屏幕启发式回退。

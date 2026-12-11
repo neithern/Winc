@@ -14,8 +14,7 @@ mod grid;
 
 use cpui_render::{Color, Font, Frame, Rect};
 use winc_pty::protocol::{
-    Attrs, Block, Color as TermColor, Line, Modes, ProgramStatus, StatusKind, StatusState, Style,
-    Underline,
+    Attrs, Block, Color as TermColor, Line, Modes, ProgramStatus, StatusState, Style, Underline,
 };
 use winc_pty::width::cells;
 
@@ -46,10 +45,7 @@ const MIN_SHOWN_DURATION: u32 = 50;
 /// 拆分窗格之间的分隔线宽度（逻辑像素）。
 const DIVIDER: f32 = 1.0;
 
-/// 工具提示单行高度（逻辑像素，与 Winc `view/tooltip.rs` 一致）。
-const TIP_LINE: f32 = 18.0;
-
-/// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条、浮动提示条与按钮工具提示。
+/// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条与浮动提示条。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits.clear();
     app.ime_cursor = None;
@@ -57,7 +53,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     draw_panes(app, frame);
     draw_find(app, frame);
     draw_error_toast(app, frame);
-    draw_tooltip(app, frame);
 }
 
 /// 顶栏：左侧标签栏（自适应宽度、横向滚动、标签间分隔线、状态点、圆底关闭按钮、内联重命名）
@@ -1063,56 +1058,8 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits.splice(0..0, hits);
 }
 
-/// 绘制按钮悬停工具提示（含延迟显示、淡入与离开淡出）以及 `⌘+悬停` 链接地址卡片。
-fn draw_tooltip(app: &mut App, frame: &mut Frame<'_>) {
-    if app.settings.open || !matches!(app.drag, crate::app::Drag::None) {
-        return;
-    }
-    if let Some(link) = app.hover_link.clone() {
-        let lh = app.fonts.terminal_line_height;
-        let anchor = Rect::new(app.mouse.0 - 8.0, app.mouse.1 - lh * 0.5, 16.0, lh);
-        let hint = if cfg!(target_os = "macos") {
-            "⌘ 点击打开"
-        } else {
-            "Ctrl+点击打开"
-        };
-        draw_tip_card(app, frame, anchor, &link.label, Some(hint), 1.0);
-        return;
-    }
-    if let Some((rect, label, shortcut, at)) = app.tooltip.leaving {
-        let opacity = app.tooltip_fade_out(at);
-        if opacity > 0.01 {
-            draw_tip_card(app, frame, rect, label, shortcut, opacity);
-        }
-    }
-    if let Some(HeaderHit::Tab(i)) = app.hover
-        && let Some(status) = app.tabs.get(i).and_then(group_status)
-        && let Some(&rect) = app.tab_rects.get(i)
-    {
-        let tip = format_status_tip(status);
-        draw_tip_card(app, frame, rect, &tip, None, 1.0);
-        return;
-    }
-    let opacity = app.tooltip_opacity();
-    if opacity <= 0.01 {
-        return;
-    }
-    let Some(hit) = app.hover else {
-        return;
-    };
-    let Some((label, shortcut)) = App::tooltip_spec(hit) else {
-        return;
-    };
-    let Some(&(rect, _)) = app.header_hits.iter().find(|&&(_, h)| h == hit) else {
-        return;
-    };
-    app.tooltip.shown = true;
-    app.tooltip.last = Some((rect, label, shortcut));
-    draw_tip_card(app, frame, rect, label, shortcut, opacity);
-}
-
 /// 返回标签组内最紧要的 OSC 7501 程序状态（优先级：Blocked > Error > Working/带进度 > Done）。
-fn group_status(tab: &TermTab) -> Option<&ProgramStatus> {
+pub(in crate::view) fn group_status(tab: &TermTab) -> Option<&ProgramStatus> {
     tab.panes()
         .filter_map(|p| p.status.as_ref())
         .filter(|s| s.state != StatusState::Idle || s.progress.is_some())
@@ -1123,76 +1070,6 @@ fn group_status(tab: &TermTab) -> Option<&ProgramStatus> {
             StatusState::Done => 1,
             StatusState::Idle => 0,
         })
-}
-
-/// 将 OSC 7501 状态格式化为标签悬停提示文案。
-fn format_status_tip(status: &ProgramStatus) -> String {
-    let mut parts = Vec::new();
-    if let Some(app) = status.app.as_deref().filter(|v| !v.is_empty()) {
-        parts.push(app.to_owned());
-    }
-    let state_text = match (status.state, status.kind) {
-        (StatusState::Blocked, Some(StatusKind::Permission)) => "等待批准",
-        (StatusState::Blocked, Some(StatusKind::Question)) => "等待回答",
-        (StatusState::Blocked, Some(StatusKind::Auth)) => "等待认证",
-        (StatusState::Blocked, None) => "等待处理",
-        (StatusState::Error, _) => "出错",
-        (StatusState::Working, _) => "运行中",
-        (StatusState::Done, _) => "已完成",
-        (StatusState::Idle, _) => "空闲",
-    };
-    if let Some(pct) = status.progress {
-        parts.push(format!("{state_text} {pct}%"));
-    } else {
-        parts.push(state_text.to_owned());
-    }
-    if let Some(title) = status.title.as_deref().filter(|v| !v.is_empty()) {
-        parts.push(title.to_owned());
-    }
-    if let Some(msg) = status.msg.as_deref().filter(|v| !v.is_empty()) {
-        parts.push(msg.to_owned());
-    }
-    parts.join(" · ")
-}
-
-/// 绘制单个工具提示卡片：单行高 26px、左右留白 10px、快捷键右对齐间距 16px，居中贴在锚点下方 6px。
-fn draw_tip_card(
-    app: &App,
-    frame: &mut Frame<'_>,
-    button: Rect,
-    label: &str,
-    shortcut: Option<&str>,
-    opacity: f32,
-) {
-    let p = &*app.palette;
-    let font = Font::ui(app.fonts.ui_small);
-    let (win_w, win_h) = app.window_size;
-    let shortcut_w = shortcut.map_or(0.0, |s| frame.measure(font, s));
-    let extra = if shortcut.is_some() { 16.0 + shortcut_w } else { 0.0 };
-    let max_label_w = (win_w - 36.0 - extra).clamp(80.0, 420.0);
-    let display_label = truncate_end(frame, label, app.fonts.ui_small, max_label_w);
-    let label_w = frame.measure(font, &display_label);
-    let width = (label_w + extra + 20.0).ceil();
-    let height = 8.0 + TIP_LINE;
-    let x = (button.x + (button.w - width) / 2.0).clamp(4.0, (win_w - width - 4.0).max(4.0));
-    let down = button.bottom() + 6.0;
-    let y = if down + height <= win_h {
-        down
-    } else {
-        (button.y - 6.0 - height).max(4.0)
-    };
-    let rect = Rect::new(x.round(), y.round(), width, height);
-
-    frame.with_opacity(opacity, |frame| {
-        draw_card_frame(frame, p, rect, RADIUS_ROW);
-        frame.rounded(rect, RADIUS_ROW, p.popup_bg);
-        let row = Rect::new(rect.x, rect.y + 4.0, rect.w, TIP_LINE);
-        ui_text_small(frame, app, rect.x + 10.0, row, &display_label, p.text, rect);
-        if let Some(key) = shortcut {
-            let sx = rect.right() - 10.0 - shortcut_w;
-            ui_text_small(frame, app, sx, row, key, p.text_dim, rect);
-        }
-    });
 }
 
 /// 有活跃终端标签时，在右上角绘制对齐 Winc 标准样式的 Toast 提示卡（左侧状态图标、白/深底浮卡、
