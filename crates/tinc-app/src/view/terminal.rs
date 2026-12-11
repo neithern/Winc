@@ -66,7 +66,8 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let button_y = (TOP_BAR - BUTTON) / 2.0;
     let left = app.tab_left_inset();
 
-    let find = Rect::new(width - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
+    let agent_btn = Rect::new(width - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
+    let find = Rect::new(agent_btn.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let split = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(split.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let zoomed_pill = app.active_tab_zoomed().map(|(cur, total)| {
@@ -84,13 +85,30 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         let rect = Rect::new(after_zoom - TAB_GAP - pw, button_y, pw, BUTTON);
         (rect, text)
     });
-    let right_edge = broadcast_pill.as_ref().map_or(after_zoom, |(r, _)| r.x);
+    let after_broadcast = broadcast_pill.as_ref().map_or(after_zoom, |(r, _)| r.x);
+    let lock_pill = app.active_pane_locked().then(|| {
+        let text = "已锁定";
+        let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+        let pw = (tw + 14.0).ceil();
+        let rect = Rect::new(after_broadcast - TAB_GAP - pw, button_y, pw, BUTTON);
+        (rect, text)
+    });
+    let right_edge = lock_pill.as_ref().map_or(after_broadcast, |(r, _)| r.x);
     let room = (right_edge - TAB_GAP - BUTTON - TAB_GAP - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
 
     let mut hits = Vec::new();
     let new_x = draw_header_tabs(app, frame, area, y, &mut hits);
+
+    if let Some((pill, text)) = lock_pill {
+        let hovered = app.hover == Some(HeaderHit::LockPane);
+        let fill = if hovered { p.error } else { p.error.alpha(0.22) };
+        let fg = if hovered { p.editor_bg } else { p.error };
+        frame.rect_clipped(pill, RADIUS_ROW, fill, header);
+        ui_text_small(frame, app, pill.x + 7.0, pill, text, fg, header);
+        hits.push((pill, HeaderHit::LockPane));
+    }
 
     if let Some((pill, text)) = broadcast_pill {
         let hovered = app.hover == Some(HeaderHit::BroadcastInput);
@@ -146,6 +164,25 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     );
     icons::search(frame, center(find), 1.0, p.text_muted, header);
     hits.push((find, HeaderHit::Find));
+
+    let agent_hovered = app.hover == Some(HeaderHit::AgentPanel);
+    draw_button(frame, p, agent_btn, header, agent_hovered, app.agent_panel.open);
+    let agent_color = if app.agent_panel.open || agent_hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    icons::modules(frame, center(agent_btn), agent_color, header);
+    if let Some(level) = app.agent_panel_attention_level() {
+        let dot_color = match level {
+            StatusState::Blocked => p.warning,
+            StatusState::Error => p.error,
+            _ => p.accent,
+        };
+        let dot = Rect::new(agent_btn.right() - 6.0, agent_btn.y + 3.0, 5.0, 5.0);
+        frame.rect_clipped(dot, 2.5, dot_color, header);
+    }
+    hits.push((agent_btn, HeaderHit::AgentPanel));
 
     app.header_hits = hits;
 }
@@ -418,15 +455,18 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
     };
     let (rects, dividers) = app.active_pane_layout();
     let focused_at = tab.pane_at();
-    let pane_count = tab.pane_count();
+    let pane_ids: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
+    let pane_count = pane_ids.len();
     let active_split = app.active_split();
     let zoomed = app.active_tab_zoomed().is_some();
     let broadcasting = app.active_tab_broadcast().is_some();
+    let find_bar = app.find_bar_rect();
 
     for i in 0..pane_count {
         let Some(rect) = rects.get(i).copied().flatten() else {
             continue;
         };
+        let pane_id = pane_ids[i];
         let is_active_pane = i == focused_at;
         let pane_focused = app.focused && is_active_pane && app.focus == Focus::Terminal;
         let (ime_cursor, restart_hit) = draw_pane(app, frame, i, rect, is_active_pane, pane_focused);
@@ -454,6 +494,66 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
             );
         } else if zoomed && is_active_pane {
             frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.accent, rect);
+        }
+
+        let flash_alpha = app.external_write_alpha(pane_id);
+        let locked = app.is_pane_locked(pane_id);
+        if flash_alpha > 0.01 {
+            let edge = p.accent.alpha(flash_alpha);
+            frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, edge, rect);
+            frame.rect_clipped(
+                Rect::new(rect.x, rect.bottom() - 2.0, rect.w, 2.0),
+                0.0,
+                edge,
+                rect,
+            );
+            frame.rect_clipped(Rect::new(rect.x, rect.y, 2.0, rect.h), 0.0, edge, rect);
+            frame.rect_clipped(
+                Rect::new(rect.right() - 2.0, rect.y, 2.0, rect.h),
+                0.0,
+                edge,
+                rect,
+            );
+        }
+        if flash_alpha > 0.01 || locked {
+            let find_overlap = find_bar.is_some_and(|bar| {
+                bar.right() > rect.right() - 160.0
+                    && bar.x < rect.right()
+                    && bar.y < rect.y + 44.0
+                    && bar.bottom() > rect.y
+            });
+            let mut badge_right = rect.right() - 10.0;
+            let badge_y = if find_overlap {
+                rect.y + 42.0
+            } else {
+                rect.y + 6.0
+            };
+            let badge_h = 20.0;
+            if flash_alpha > 0.01 {
+                let text = "Agent 写入";
+                let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+                let bw = (tw + 14.0).ceil();
+                let badge = Rect::new(badge_right - bw, badge_y, bw, badge_h);
+                frame.rect_clipped(badge, RADIUS_ROW, p.accent.alpha(0.24 * flash_alpha), rect);
+                ui_text_small(
+                    frame,
+                    app,
+                    badge.x + 7.0,
+                    badge,
+                    text,
+                    p.accent.alpha(flash_alpha),
+                    rect,
+                );
+                badge_right = badge.x - 6.0;
+            }
+            if locked {
+                let text = "已锁定";
+                let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+                let bw = (tw + 14.0).ceil();
+                let badge = Rect::new(badge_right - bw, badge_y, bw, badge_h);
+                frame.rect_clipped(badge, RADIUS_ROW, p.error.alpha(0.22), rect);
+                ui_text_small(frame, app, badge.x + 7.0, badge, text, p.error, rect);
+            }
         }
     }
     for div in dividers {

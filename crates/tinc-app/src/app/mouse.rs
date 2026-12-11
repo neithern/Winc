@@ -9,9 +9,11 @@ impl TincApp {
         Some(match hit {
             HeaderHit::New => ("新建终端", Some(if mac { "⌘T" } else { "Ctrl+Shift+T" })),
             HeaderHit::ConnectMenu => ("连接到 SSH 主机", None),
+            HeaderHit::AgentPanel => ("Agent 总览", Some(if mac { "⇧⌘A" } else { "Ctrl+Shift+A" })),
             HeaderHit::Split => ("向右拆分终端（⇧⌘D 向下拆分）", Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
             HeaderHit::ZoomPane => ("还原分屏布局", Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" })),
             HeaderHit::BroadcastInput => ("关闭广播输入", Some(if mac { "⌥⌘I" } else { "Alt+Ctrl+Shift+I" })),
+            HeaderHit::LockPane => ("点击解锁窗格（允许外部写入）", Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" })),
             HeaderHit::Find => ("查找", Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
             HeaderHit::Close(_) => ("关闭标签", Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
             HeaderHit::FindPrev => ("上一处", Some("⇧↩")),
@@ -130,6 +132,12 @@ impl TincApp {
                 Some(settings::Hit::Card) | None => CursorIcon::Default,
                 Some(_) => CursorIcon::Pointer,
             }
+        } else if self.agent_panel.open {
+            match self.agent_panel.hover {
+                Some(agent_panel::AgentPanelHit::ReplyField) => CursorIcon::Text,
+                Some(agent_panel::AgentPanelHit::Card) | None => CursorIcon::Default,
+                Some(_) => CursorIcon::Pointer,
+            }
         } else if matches!(self.drag, Drag::Tab { active: true, .. }) {
             CursorIcon::Grabbing
         } else if let Some(idx) = self.active_split() {
@@ -168,6 +176,15 @@ impl TincApp {
             if hit != self.settings.hover {
                 self.update_settings_tooltip_hover(hit);
                 self.settings.hover = hit;
+                self.update_cursor_icon();
+                self.request_redraw();
+            }
+            return;
+        }
+        if self.agent_panel.open {
+            let hit = self.agent_panel.hit_at(x, y);
+            if hit != self.agent_panel.hover {
+                self.agent_panel.hover = hit;
                 self.update_cursor_icon();
                 self.request_redraw();
             }
@@ -447,6 +464,72 @@ impl TincApp {
             }
             return;
         }
+        if self.agent_panel.open {
+            if state == ElementState::Pressed && button == MouseButton::Left {
+                let now = Instant::now();
+                let is_double = self.last_click.is_some_and(|prev| {
+                    now.duration_since(prev.at) <= MULTI_CLICK
+                        && (prev.x - x).hypot(prev.y - y) <= 6.0
+                });
+                self.last_click = Some(Click {
+                    at: now,
+                    x,
+                    y,
+                    count: if is_double { 2 } else { 1 },
+                });
+                match self.agent_panel.hit_at(x, y) {
+                    Some(agent_panel::AgentPanelHit::Close) | None => {
+                        self.close_agent_panel();
+                    }
+                    Some(agent_panel::AgentPanelHit::Row(pane_id)) => {
+                        let entries = self.agent_panel_entries();
+                        if let Some(idx) = entries.iter().position(|e| e.pane_id == pane_id) {
+                            self.agent_panel.selected = idx;
+                        }
+                        if let Some(payload) = self.agent_panel.pending_payload.take() {
+                            self.send_payload_to_pane(pane_id, &payload);
+                        } else if is_double {
+                            self.jump_to_pane(pane_id);
+                        } else {
+                            self.set_focus(Focus::AgentPanel);
+                            self.request_redraw();
+                        }
+                    }
+                    Some(agent_panel::AgentPanelHit::Jump(pane_id)) => {
+                        if let Some(payload) = self.agent_panel.pending_payload.take() {
+                            self.send_payload_to_pane(pane_id, &payload);
+                        } else {
+                            self.jump_to_pane(pane_id);
+                        }
+                    }
+                    Some(agent_panel::AgentPanelHit::Approve(pane_id)) => {
+                        self.send_quick_reply(pane_id, "y");
+                    }
+                    Some(agent_panel::AgentPanelHit::ToggleLock(pane_id)) => {
+                        self.toggle_lock_pane(pane_id);
+                    }
+                    Some(agent_panel::AgentPanelHit::ReplyField) => {
+                        self.set_focus(Focus::AgentPanel);
+                        self.reset_blink();
+                        self.request_redraw();
+                    }
+                    Some(agent_panel::AgentPanelHit::SendReply) => {
+                        let entries = self.agent_panel_entries();
+                        let text = self.agent_panel.reply.text().to_owned();
+                        if !text.is_empty()
+                            && let Some(entry) = entries.get(self.agent_panel.selected)
+                        {
+                            self.send_quick_reply(entry.pane_id, &text);
+                            self.agent_panel.reply.set_text("");
+                            self.reset_blink();
+                            self.request_redraw();
+                        }
+                    }
+                    Some(agent_panel::AgentPanelHit::Card) => {}
+                }
+            }
+            return;
+        }
         if state == ElementState::Released {
             self.auto_scroll_at = None;
             match std::mem::replace(&mut self.drag, Drag::None) {
@@ -528,9 +611,11 @@ impl TincApp {
                     HeaderHit::Close(i) => self.close_tab(i),
                     HeaderHit::New => self.new_tab(self.active_cwd()),
                     HeaderHit::ConnectMenu => self.show_connect_menu(rect.x, rect.bottom() + 2.0),
+                    HeaderHit::AgentPanel => self.toggle_agent_panel(),
                     HeaderHit::Split => self.split_active_tab(),
                     HeaderHit::ZoomPane => self.toggle_zoom_pane(),
                     HeaderHit::BroadcastInput => self.toggle_broadcast_input(),
+                    HeaderHit::LockPane => self.toggle_lock_active_pane(),
                     HeaderHit::Find => {
                         let on_active = self.find.as_ref().is_some_and(|f| {
                             self.tabs.get(self.active).is_some_and(|t| t.id == f.tab)
@@ -787,6 +872,15 @@ impl TincApp {
                 MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
             };
             self.settings.scroll_by(dy);
+            self.request_redraw();
+            return;
+        }
+        if self.agent_panel.open {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y * 36.0,
+                MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+            };
+            self.agent_panel.scroll_by(dy);
             self.request_redraw();
             return;
         }

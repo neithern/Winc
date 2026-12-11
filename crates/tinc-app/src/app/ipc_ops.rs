@@ -84,6 +84,11 @@ impl TincApp {
                     pane.size.rows,
                     if pane.ended.is_some() { "true" } else { "false" },
                 );
+                obj.push_str(if self.locked_panes.contains(&pane.id) {
+                    r#","locked":true"#
+                } else {
+                    r#","locked":false"#
+                });
                 if let Some(tag) = self.pane_tags.get(&pane.id) {
                     obj.push_str(&format!(r#","tag":{}"#, json_string(tag)));
                 }
@@ -182,6 +187,9 @@ impl TincApp {
         } else {
             return Err("当前窗口没有可用窗格".to_owned());
         };
+        if self.locked_panes.contains(&target_id) {
+            return Err(format!("pane_locked: 窗格 {target_id} 已锁定，拒绝外部写入"));
+        }
         let mut bytes = text.as_bytes().to_vec();
         if enter {
             bytes.push(b'\r');
@@ -207,6 +215,7 @@ impl TincApp {
                     rest,
                 });
             }
+            self.external_writes.insert(target_id, Instant::now());
         }
         self.request_redraw();
         Ok(target_id)
@@ -407,6 +416,12 @@ impl TincApp {
                 }
             },
         };
+        if self.locked_panes.contains(&target_id) {
+            let _ = reply.send(crate::ipc::json_error(&format!(
+                "pane_locked: 窗格 {target_id} 已锁定，拒绝外部写入"
+            )));
+            return;
+        }
         let Some(target) = self.pane_by_id(target_id) else {
             let _ = reply.send(crate::ipc::json_error(&format!("未找到窗格 {target_id}")));
             return;
@@ -472,7 +487,7 @@ fn ipc_cmd_shell(cmd: &str) -> (String, Vec<String>) {
 }
 
 /// 根据前台进程名或窗口标题轻量识别常见 AI Agent CLI（按词边界匹配，避免 `pi`/`amp` 等短名误判）。
-fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
+pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
     const AGENTS: &[&str] = &[
         "claude",
         "codex",

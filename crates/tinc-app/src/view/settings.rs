@@ -1519,6 +1519,9 @@ fn draw_shortcuts_page(
                 ("切换上一个 / 下一个窗格", &[m, "[", " / ", "]"]),
                 ("按方向切换窗格", &[m, "⌥", "←", " / ", "→", " / ", "↑", " / ", "↓"]),
                 ("跳到需要关注的终端", &[m, "⇧", "."]),
+                ("打开 Agent 总览面板", &[m, "⇧", "A"]),
+                ("发送选区 / 命令给 Agent", &[m, "⇧", "E"]),
+                ("锁定 / 解锁当前窗格（防外部写入）", &[m, "⇧", "L"]),
             ],
         ),
         (
@@ -1670,15 +1673,18 @@ fn draw_about_page(
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, "Agent 支持", clip);
     let ai_rows = [
+        ("Agent 总览", "⇧⌘A 一览所有会话状态、一键批准阻塞权限与快速回复"),
+        ("一键发给 Agent", "⇧⌘E / 右键将选区或失败命令块直接发送给 Agent"),
+        ("安全锁定与高亮", "⇧⌘L 锁定窗格防外部写入，外部写入边框与角标高亮提示"),
         ("状态与通知", "OSC 7501 状态条、系统通知与启发式回退"),
         ("CLI 与控制", "tinc ls / new / split(-d) / send / focus / close / tag"),
         ("内置 MCP", "tinc mcp（stdio JSON-RPC 2.0），原生暴露 9 个终端控制工具"),
         ("结构化捕获", "tinc capture --last-command（OSC 133 退出码、耗时与纯文本）"),
         ("事件驱动等待", "tinc wait 多窗格/多标签（any|all）与 send --wait 阻塞保护"),
         ("多 Agent 集成", "自动检测本机 19 种主流 CLI Agent，一键配置 Skill 与 Hooks"),
+        ("Herdr 集成", "可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH"),
         ("文件打开", "⌘+点击路径按系统默认应用打开，支持编辑器跳行与可执行文件确认"),
         ("单击移动光标", "命令行内直接单击定位光标，支持折行且不影响拖动选字"),
-        ("Herdr 集成", "可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH"),
     ];
     let ai_group = Rect::new(x, ai_y, w, SETTINGS_ROW * ai_rows.len() as f32);
     frame.rect_clipped(ai_group, RADIUS_CARD, p.group_bg, clip);
