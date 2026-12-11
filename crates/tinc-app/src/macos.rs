@@ -604,21 +604,49 @@ pub fn keep_title_bar_drags(window: &Window) {
     }
 }
 
-/// 在窗口逻辑坐标 `(x, y)` 处弹出原生 macOS 右键菜单。
+/// 在窗口逻辑坐标 `(x, y)` 处弹出原生 macOS 右键菜单（支持 macOS 14.4+ 第二行小字 `subtitle`）。
 pub fn popup_context_menu(window: &Window, x: f32, y: f32, items: &[Option<ContextItem>]) {
-    let entries: Vec<PopupEntry> = items
-        .iter()
-        .map(|entry| match entry {
-            None => PopupEntry::Separator,
-            Some(item) => PopupEntry::Item {
-                title: item.title.clone(),
-                command: item.command,
-                enabled: item.enabled,
-                checked: false,
-            },
-        })
-        .collect();
-    popup_menu(window, x, y, &entries);
+    let Some(view) = ns_view(window) else {
+        return;
+    };
+    // SAFETY: 在主线程操作 AppKit 公开 API；`view` 在 `window` 存活期间有效。
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let Some(app) = app.as_ref() else {
+            return;
+        };
+        let delegate: *mut AnyObject = msg_send![app, delegate];
+        let Some(delegate) = delegate.as_ref() else {
+            return;
+        };
+        let Some(menu) = new_menu("") else {
+            return;
+        };
+        let () = msg_send![&*menu, setAutoenablesItems: false];
+        for entry in items {
+            match entry {
+                None => add_separator(&menu),
+                Some(item) => {
+                    let (key, mask) = shortcut_for(item.command);
+                    if let Some(mi) =
+                        add_cmd_item(&menu, &item.title, item.command, key, mask, delegate)
+                    {
+                        let () = msg_send![&*mi, setEnabled: item.enabled];
+                        if let Some(sub) = item.subtitle.as_deref() {
+                            set_item_subtitle(&mi, sub);
+                        }
+                    }
+                }
+            }
+        }
+        let point = CGPoint::new(f64::from(x), f64::from(y));
+        let _: bool = msg_send![
+            &*menu,
+            popUpMenuPositioningItem: None::<&AnyObject>,
+            atLocation: point,
+            inView: view
+        ];
+    }
 }
 
 /// 在窗口逻辑坐标 `(x, y)` 处弹出支持勾选状态与子菜单的原生 macOS 菜单。
@@ -776,7 +804,9 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         | MenuCommand::CopyHcAddress(_)
         | MenuCommand::RemoteHcMachinesMenu
         | MenuCommand::NewHcTabOnMachine(_)
-        | MenuCommand::ConnectSshHost(_) => ("", 0),
+        | MenuCommand::ConnectSshHost(_)
+        | MenuCommand::TogglePinTab(_)
+        | MenuCommand::CloseOtherTabs(_) => ("", 0),
     }
 }
 
@@ -846,14 +876,16 @@ unsafe fn build_main_menu() {
                 MOD_COMMAND | MOD_OPTION,
                 delegate,
             );
-            add_cmd_item(
+            if let Some(mi) = add_cmd_item(
                 &menu,
                 "锁定 / 解锁当前窗格",
                 MenuCommand::ToggleLockPane,
                 "l",
                 MOD_COMMAND | MOD_SHIFT,
                 delegate,
-            );
+            ) {
+                set_item_subtitle(&mi, "防止外部写入");
+            }
             add_cmd_item(
                 &menu,
                 "发送选区 / 命令给 Agent",
@@ -1201,6 +1233,19 @@ unsafe fn add_cmd_item(
         let item = make_cmd_item(title, command, key, mask, target)?;
         let () = msg_send![menu, addItem: &*item];
         Some(item)
+    }
+}
+
+/// 为 `NSMenuItem` 设置标准第二行小字说明（macOS 14.4+ 原生 `setSubtitle:`，旧系统自动跳过）。
+unsafe fn set_item_subtitle(item: &AnyObject, subtitle: &str) {
+    // SAFETY: 调用方保证 `item` 在主线程有效；通过 `respondsToSelector:` 兼容旧版 macOS。
+    unsafe {
+        let supported: Bool = msg_send![item, respondsToSelector: sel!(setSubtitle:)];
+        if supported.as_bool()
+            && let Some(ns_sub) = ns_string(subtitle)
+        {
+            let () = msg_send![item, setSubtitle: &*ns_sub];
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use winit::event::{Ime, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
-use crate::app::state::{DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, TincState};
+use crate::app::state::{DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, SavedWindow, TincState};
 use crate::app::{OpenTarget, TincApp, build_font_set};
 use crate::ipc::IpcRequest;
 use crate::menu::MenuCommand;
@@ -28,6 +28,8 @@ pub enum TincEvent {
     NewWindow,
     /// 指定窗口修改了配置，需同步到其他窗口。
     ConfigChanged(u32),
+    /// 汇总所有普通窗口状态并写回 `state.json`。
+    SaveState,
     /// 顶部菜单栏或右键菜单触发的命令。
     MenuCommand(MenuCommand),
     /// 本地 Unix Socket IPC 控制请求（供 `tinc` CLI 与 AI Agent 使用）。
@@ -128,7 +130,8 @@ pub struct TincShell {
     prefs: crate::app::settings::TincPrefs,
     themes: Arc<Themes>,
     font_system: Option<FontSystem>,
-    initial_state: Option<TincState>,
+    pending_windows: Vec<SavedWindow>,
+    initial_focused: usize,
     show_welcome_help: bool,
 }
 
@@ -140,6 +143,8 @@ impl TincShell {
             state.last_version = Some(winc_version::VERSION.to_owned());
             state.save();
         }
+        let initial_focused = state.focused;
+        let pending_windows = state.windows;
         Self {
             proxy,
             windows: Vec::new(),
@@ -151,16 +156,55 @@ impl TincShell {
             prefs: crate::app::settings::TincPrefs::load(),
             themes,
             font_system: None,
-            initial_state: Some(state),
+            pending_windows,
+            initial_focused,
             show_welcome_help,
         }
     }
 
-    fn spawn_window(&mut self, event_loop: &ActiveEventLoop) -> Option<u32> {
-        self.spawn_window_inner(event_loop, false)
+    /// 汇总当前所有普通窗口状态与焦点索引并写回 `state.json`（对齐 Winc `b0c9d1c8` / `797b66f6`）。
+    fn save_all_windows(&mut self) {
+        let has_open_normal = self
+            .windows
+            .iter()
+            .any(|s| !s.app.is_quick_terminal && !s.app.should_close);
+        let mut saved = Vec::new();
+        let mut focused = 0usize;
+        for slot in &mut self.windows {
+            if slot.app.is_quick_terminal {
+                continue;
+            }
+            if has_open_normal && slot.app.should_close {
+                continue;
+            }
+            if let Some(snapshot) = slot.app.snapshot_state() {
+                if self.focused_key == Some(slot.key) {
+                    focused = saved.len();
+                }
+                saved.push(snapshot);
+            }
+        }
+        if saved.is_empty() {
+            return;
+        }
+        let state = TincState {
+            last_version: Some(winc_version::VERSION.to_owned()),
+            focused: focused.min(saved.len().saturating_sub(1)),
+            windows: saved,
+        };
+        state.save();
     }
 
-    fn spawn_window_inner(&mut self, event_loop: &ActiveEventLoop, quick: bool) -> Option<u32> {
+    fn spawn_window(&mut self, event_loop: &ActiveEventLoop) -> Option<u32> {
+        self.spawn_window_inner(event_loop, false, None)
+    }
+
+    fn spawn_window_inner(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        quick: bool,
+        restored: Option<SavedWindow>,
+    ) -> Option<u32> {
         let font_system = match &self.font_system {
             Some(fs) => fs.clone(),
             None => match FontSystem::new(&build_font_set(&self.config)) {
@@ -191,6 +235,10 @@ impl TincShell {
         let notify_config = Arc::new(move || {
             let _ = cfg_proxy.send_event(TincEvent::ConfigChanged(key));
         });
+        let save_proxy = self.proxy.clone();
+        let save_state_cb = Arc::new(move || {
+            let _ = save_proxy.send_event(TincEvent::SaveState);
+        });
         #[cfg(target_os = "macos")]
         let notify_shell_command = {
             let sc_proxy = self.proxy.clone();
@@ -198,7 +246,7 @@ impl TincShell {
                 let _ = sc_proxy.send_event(TincEvent::ShellCommandDone(key, done));
             })
         };
-        let restored = if quick { None } else { self.initial_state.take() };
+        let restored = if quick { None } else { restored };
         let frame = if quick || self.config.restore_window == Some(false) {
             None
         } else {
@@ -213,6 +261,7 @@ impl TincShell {
             wake,
             open_window,
             notify_config,
+            save_state_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             restored,
@@ -320,7 +369,7 @@ impl TincShell {
         }
         let qkey = match self.quick_key {
             Some(k) if self.windows.iter().any(|s| s.key == k && !s.app.should_close) => k,
-            _ => match self.spawn_window_inner(event_loop, true) {
+            _ => match self.spawn_window_inner(event_loop, true, None) {
                 Some(k) => k,
                 None => return,
             },
@@ -343,11 +392,13 @@ impl TincShell {
     }
 
     fn drop_closed(&mut self, event_loop: &ActiveEventLoop) {
-        let mut any_closing = false;
+        let any_closing = self.windows.iter().any(|slot| slot.app.should_close);
+        if !any_closing {
+            return;
+        }
+        self.save_all_windows();
         for slot in &mut self.windows {
             if slot.app.should_close {
-                any_closing = true;
-                slot.app.save_state();
                 // 先释放挂载在 NSView 上的渲染器，再隐藏窗口，避免析构顺序倒置与
                 // `windowShouldClose:` 栈帧内直接释放 NSWindow 触发 NSThemeFrame 崩溃。
                 slot.app.renderer = None;
@@ -355,9 +406,6 @@ impl TincShell {
                     window.set_visible(false);
                 }
             }
-        }
-        if !any_closing {
-            return;
         }
         if self.windows.iter().all(|slot| slot.app.should_close) {
             event_loop.exit();
@@ -792,7 +840,23 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
         }
         if self.windows.is_empty() {
-            self.spawn_window(event_loop);
+            let pending = std::mem::take(&mut self.pending_windows);
+            if pending.is_empty() {
+                self.spawn_window(event_loop);
+            } else {
+                let mut keys = Vec::with_capacity(pending.len());
+                for saved_win in pending {
+                    if let Some(key) = self.spawn_window_inner(event_loop, false, Some(saved_win)) {
+                        keys.push(key);
+                    }
+                }
+                if let Some(&focus_key) = keys
+                    .get(self.initial_focused)
+                    .or_else(|| keys.last())
+                {
+                    self.raise_window(focus_key);
+                }
+            }
         }
     }
 
@@ -810,6 +874,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             TincEvent::ConfigChanged(key) => {
                 self.sync_config_from(key);
+            }
+            TincEvent::SaveState => {
+                self.save_all_windows();
             }
             TincEvent::MenuCommand(cmd) => match cmd {
                 MenuCommand::NewWindow => {
@@ -975,26 +1042,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        let target = self
-            .focused_key
-            .and_then(|key| {
-                self.windows
-                    .iter()
-                    .position(|s| s.key == key && !s.app.is_quick_terminal)
-            })
-            .or_else(|| {
-                self.windows
-                    .iter()
-                    .position(|s| s.app.focused && !s.app.is_quick_terminal)
-            })
-            .or_else(|| {
-                self.windows
-                    .iter()
-                    .position(|s| !s.app.is_quick_terminal)
-            });
-        if let Some(idx) = target {
-            self.windows[idx].app.save_state();
-        }
+        self.save_all_windows();
     }
 }
 

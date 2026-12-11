@@ -1531,7 +1531,7 @@ fn draw_shortcuts_page(
                 ("跳到需要关注的终端", &[m, "⇧", "."]),
                 ("打开 Agent 总览面板", &[m, "⇧", "A"]),
                 ("发送选区 / 命令给 Agent", &[m, "⇧", "E"]),
-                ("锁定 / 解锁当前窗格（防外部写入）", &[m, "⇧", "L"]),
+                ("锁定 / 解锁当前窗格（防止外部写入）", &[m, "⇧", "L"]),
             ],
         ),
         (
@@ -1685,16 +1685,13 @@ fn draw_about_page(
     let ai_rows = [
         ("Agent 总览", "⇧⌘A 一览所有会话状态、一键批准阻塞权限与快速回复"),
         ("一键发给 Agent", "⇧⌘E / 右键将选区或失败命令块直接发送给 Agent"),
-        ("安全锁定与高亮", "⇧⌘L 锁定窗格防外部写入，外部写入边框与角标高亮提示"),
-        ("状态与通知", "OSC 7501 状态条、系统通知与启发式回退"),
-        ("CLI 与控制", "tinc ls / new / split(-d) / send / focus / close / tag"),
+        ("窗格锁定与高亮", "⇧⌘L 锁定窗格防止外部写入，外部写入边框与角标高亮"),
+        ("状态与通知", "OSC 7501 状态条、系统通知、启发式回退与 ⇧⌘. 快捷跳转"),
+        ("多 Agent 集成", "检测 19 种 Agent 装 Skill，Claude / Codex / Antigravity 支持 Hooks"),
         ("内置 MCP", "tinc mcp（stdio JSON-RPC 2.0），原生暴露 9 个终端控制工具"),
+        ("CLI 控制", "tinc ls / new / split / send / focus / close / tag / status"),
         ("结构化捕获", "tinc capture --last-command（OSC 133 退出码、耗时与纯文本）"),
         ("事件驱动等待", "tinc wait 多窗格/多标签（any|all）与 send --wait 阻塞保护"),
-        ("多 Agent 集成", "自动检测本机 19 种主流 CLI Agent，一键配置 Skill 与 Hooks"),
-        ("Herdr 集成", "可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH"),
-        ("文件打开", "⌘+点击路径按系统默认应用打开，支持编辑器跳行与可执行文件确认"),
-        ("单击移动光标", "命令行内直接单击定位光标，支持折行且不影响拖动选字"),
     ];
     let ai_group = Rect::new(x, ai_y, w, SETTINGS_ROW * ai_rows.len() as f32);
     frame.rect_clipped(ai_group, RADIUS_CARD, p.group_bg, clip);
@@ -1716,7 +1713,36 @@ fn draw_about_page(
         );
     }
 
-    ai_group.bottom()
+    let feat_y = ai_group.bottom() + SETTINGS_GROUP_GAP;
+    let feat_y = draw_heading(app, frame, x, feat_y, w, "终端特性", clip);
+    let feat_rows = [
+        ("Herdr 集成", "可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH"),
+        ("标签与会话", "支持固定标签、拖拽排序与多窗口会话自动恢复"),
+        ("图像与文件粘贴", "⌘V 粘贴截图自动落盘，SSH 下自动上传文件/截图并填入远端路径"),
+        ("文件与预览", "⌘+点击路径打开或跳行，tinc preview 调起系统看图"),
+        ("交互体验", "命令行单击移动光标、捏合与滚轮缩放、全局下拉终端"),
+    ];
+    let feat_group = Rect::new(x, feat_y, w, SETTINGS_ROW * feat_rows.len() as f32);
+    frame.rect_clipped(feat_group, RADIUS_CARD, p.group_bg, clip);
+    for (i, (title, desc)) in feat_rows.into_iter().enumerate() {
+        let row = Rect::new(x, feat_y + i as f32 * SETTINGS_ROW, w, SETTINGS_ROW);
+        if i > 0 {
+            draw_separator(frame, p, x, row.y, w, clip);
+        }
+        ui_text(frame, app, row.x + SETTINGS_INSET, row, title, p.text, clip);
+        let dw = frame.measure(Font::ui(app.fonts.ui), desc);
+        ui_text(
+            frame,
+            app,
+            row.right() - SETTINGS_INSET - dw,
+            row,
+            desc,
+            p.text_muted,
+            clip,
+        );
+    }
+
+    feat_group.bottom()
 }
 
 /// 按 Tinc 自身图标 `assets/icon.svg` 的几何与渐变绘制，支持与 Winc 相同的三层逐层出现动效。

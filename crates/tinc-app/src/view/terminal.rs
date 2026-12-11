@@ -253,7 +253,7 @@ fn draw_header_tabs(
         let active = i == app.active;
         let hovered = matches!(
             app.hover,
-            Some(HeaderHit::Tab(j) | HeaderHit::Close(j)) if j == i
+            Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
         );
         let plain = !active && !hovered;
         // 两个无底色的相邻标签之间画一条半高竖线（与 Winc 一致）。
@@ -336,7 +336,7 @@ fn draw_terminal_tab(
     let active = i == app.active;
     let hovered = matches!(
         app.hover,
-        Some(HeaderHit::Tab(j) | HeaderHit::Close(j)) if j == i
+        Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
     );
     draw_tab_fill(frame, p, rect, active, hovered, clip);
 
@@ -393,13 +393,25 @@ fn draw_terminal_tab(
     }
 
     let close = tab_close(rect);
-    if active || hovered {
-        let on = app.hover == Some(HeaderHit::Close(i));
-        draw_tab_close(frame, p, close, on, clip);
-    }
     let close_hit = close.intersect(clip);
-    if close_hit.w > 0.0 && close_hit.h > 0.0 {
-        hits.push((close_hit, HeaderHit::Close(i)));
+    if app.is_tab_pinned(i) {
+        let on = app.hover == Some(HeaderHit::Unpin(i));
+        if on {
+            frame.rect_clipped(close, close.h / 2.0, p.hover, clip);
+        }
+        let color = if on { p.text } else { p.text_muted };
+        icons::pin(frame, center(close), color, clip);
+        if close_hit.w > 0.0 && close_hit.h > 0.0 {
+            hits.push((close_hit, HeaderHit::Unpin(i)));
+        }
+    } else {
+        if active || hovered {
+            let on = app.hover == Some(HeaderHit::Close(i));
+            draw_tab_close(frame, p, close, on, clip);
+        }
+        if close_hit.w > 0.0 && close_hit.h > 0.0 {
+            hits.push((close_hit, HeaderHit::Close(i)));
+        }
     }
     let tab_hit = rect.intersect(clip);
     if tab_hit.w > 0.0 && tab_hit.h > 0.0 {
