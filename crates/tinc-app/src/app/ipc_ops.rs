@@ -82,7 +82,7 @@ impl TincApp {
         self.finish_rename(true);
         self.pending_spawns.push(PendingSpawn {
             cwd: cwd_bytes,
-            split_into: Some(target_id),
+            split_into: Some((target_id, SplitAxis::Horizontal)),
             shell,
         });
         self.start_helper();
