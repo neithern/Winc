@@ -3,7 +3,7 @@
 //! 存放于 Tinc 独立配置目录中，支持多窗口快照（窗口大小/位置、活动窗口、多标签、固定状态与拆分终端树），
 //! 并向后兼容旧版单窗口 `state.json` 格式。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use winc_config::{Json, WindowFrame};
@@ -28,6 +28,8 @@ pub(crate) struct SavedPane {
     pub hc: Option<String>,
     /// 是否为外部附加（关闭窗格时不 kill 原进程）。
     pub hc_attached: bool,
+    /// 保存最近输出的文件名（位于 `terminals/` 目录下）。
+    pub output: Option<String>,
 }
 
 /// 单个标签的持久化信息。
@@ -194,6 +196,9 @@ impl TincState {
                             extra.push_str(", \"hcAttached\": true");
                         }
                     }
+                    if let Some(output) = pane.output.as_deref().filter(|s| !s.is_empty()) {
+                        extra.push_str(&format!(", \"output\": {}", json_string(output)));
+                    }
                     out.push_str(&format!(
                         "            {{ \"cwd\": {}, \"share\": {:.3}{extra} }}{comma}\n",
                         json_string(&pane.cwd),
@@ -210,6 +215,18 @@ impl TincState {
         }
         out.push_str("  ]\n}\n");
         out
+    }
+
+    /// 收集当前状态中仍被引用的全部终端输出文件名（用于后台清理孤立文件）。
+    pub(crate) fn output_names(&self) -> HashSet<String> {
+        self.windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .flat_map(|t| &t.panes)
+            .filter_map(|p| p.output.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect()
     }
 
     /// 将当前会话状态写入 `state.json`。
@@ -284,11 +301,18 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                         .get("hcAttached")
                         .and_then(Json::as_bool)
                         .unwrap_or(false);
+                    let output = p_obj
+                        .get("output")
+                        .and_then(Json::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
                     panes.push(SavedPane {
                         cwd,
                         share,
                         hc,
                         hc_attached,
+                        output,
                     });
                 }
             }
@@ -413,6 +437,7 @@ mod tests {
                             share: 1.0,
                             hc: None,
                             hc_attached: false,
+                            output: Some("abc-1-0".to_owned()),
                         }],
                     }],
                 },
@@ -431,6 +456,7 @@ mod tests {
                             share: 1.0,
                             hc: None,
                             hc_attached: false,
+                            output: None,
                         }],
                     }],
                 },
@@ -447,6 +473,10 @@ mod tests {
         assert!(parsed.windows[0].tabs[0].pinned);
         assert!(!parsed.windows[1].tabs[0].pinned);
         assert_eq!(parsed.windows[0].tabs[0].name, "prod");
+        assert_eq!(parsed.windows[0].tabs[0].panes[0].output.as_deref(), Some("abc-1-0"));
+        assert_eq!(parsed.windows[1].tabs[0].panes[0].output, None);
+        assert_eq!(parsed.output_names().len(), 1);
+        assert!(parsed.output_names().contains("abc-1-0"));
     }
 
     #[test]

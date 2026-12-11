@@ -138,6 +138,17 @@ pub struct TincShell {
 impl TincShell {
     fn new(proxy: EventLoopProxy<TincEvent>, config: Config, themes: Arc<Themes>) -> Self {
         let mut state = TincState::load();
+        if let Some(dir) = crate::app::state::state_path()
+            .as_deref()
+            .and_then(winc_config::terminal_outputs_dir)
+        {
+            let keep = if config.terminal_restore_output == Some(false) {
+                std::collections::HashSet::new()
+            } else {
+                state.output_names()
+            };
+            crate::app::output::prune_in_background(dir, keep);
+        }
         let show_welcome_help = state.last_version.as_deref() != Some(winc_version::VERSION);
         if show_welcome_help {
             state.last_version = Some(winc_version::VERSION.to_owned());
@@ -163,7 +174,7 @@ impl TincShell {
     }
 
     /// 汇总当前所有普通窗口状态与焦点索引并写回 `state.json`（对齐 Winc `b0c9d1c8` / `797b66f6`）。
-    fn save_all_windows(&mut self) {
+    fn save_all_windows(&mut self, flush_outputs: bool) {
         let has_open_normal = self
             .windows
             .iter()
@@ -176,6 +187,9 @@ impl TincShell {
             }
             if has_open_normal && slot.app.should_close {
                 continue;
+            }
+            if flush_outputs {
+                slot.app.record_terminal_outputs();
             }
             if let Some(snapshot) = slot.app.snapshot_state() {
                 if self.focused_key == Some(slot.key) {
@@ -396,7 +410,7 @@ impl TincShell {
         if !any_closing {
             return;
         }
-        self.save_all_windows();
+        self.save_all_windows(true);
         for slot in &mut self.windows {
             if slot.app.should_close {
                 // 先释放挂载在 NSView 上的渲染器，再隐藏窗口，避免析构顺序倒置与
@@ -876,7 +890,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 self.sync_config_from(key);
             }
             TincEvent::SaveState => {
-                self.save_all_windows();
+                self.save_all_windows(false);
             }
             TincEvent::MenuCommand(cmd) => match cmd {
                 MenuCommand::NewWindow => {
@@ -1042,7 +1056,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        self.save_all_windows();
+        self.save_all_windows(true);
     }
 }
 

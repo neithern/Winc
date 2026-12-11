@@ -618,6 +618,16 @@ fn draw_setting_row(
             Hit::Prompt,
             clip,
         ),
+        SettingKey::RestoreOutput => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.config.terminal_restore_output != Some(false),
+            Hit::RestoreOutput,
+            clip,
+        ),
         SettingKey::ConfirmClose => draw_switch_row(
             app,
             frame,
