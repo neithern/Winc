@@ -81,13 +81,30 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         let rect = Rect::new(connect.x - TAB_GAP - pw, button_y, pw, BUTTON);
         (rect, text)
     });
-    let right_edge = zoomed_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
+    let after_zoom = zoomed_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
+    let broadcast_pill = app.active_tab_broadcast().map(|total| {
+        let text = format!("广播 {total}");
+        let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
+        let pw = (tw + 14.0).ceil();
+        let rect = Rect::new(after_zoom - TAB_GAP - pw, button_y, pw, BUTTON);
+        (rect, text)
+    });
+    let right_edge = broadcast_pill.as_ref().map_or(after_zoom, |(r, _)| r.x);
     let room = (right_edge - TAB_GAP - BUTTON - TAB_GAP - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
 
     let mut hits = Vec::new();
     let new_x = draw_header_tabs(app, frame, area, y, &mut hits);
+
+    if let Some((pill, text)) = broadcast_pill {
+        let hovered = app.hover == Some(HeaderHit::BroadcastInput);
+        let fill = if hovered { p.warning } else { p.warning.alpha(0.24) };
+        let fg = if hovered { p.editor_bg } else { p.warning };
+        frame.rect_clipped(pill, RADIUS_ROW, fill, header);
+        ui_text_small(frame, app, pill.x + 7.0, pill, &text, fg, header);
+        hits.push((pill, HeaderHit::BroadcastInput));
+    }
 
     if let Some((pill, text)) = zoomed_pill {
         let hovered = app.hover == Some(HeaderHit::ZoomPane);
@@ -409,6 +426,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
     let pane_count = tab.pane_count();
     let active_split = app.active_split();
     let zoomed = app.active_tab_zoomed().is_some();
+    let broadcasting = app.active_tab_broadcast().is_some();
 
     for i in 0..pane_count {
         let Some(rect) = rects.get(i).copied().flatten() else {
@@ -423,7 +441,23 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
         if let Some(button) = restart_hit {
             app.header_hits.push((button, HeaderHit::Restart));
         }
-        if zoomed && is_active_pane {
+        if broadcasting {
+            frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.warning, rect);
+            let border = p.warning.alpha(0.45);
+            frame.rect_clipped(
+                Rect::new(rect.x, rect.bottom() - 1.0, rect.w, 1.0),
+                0.0,
+                border,
+                rect,
+            );
+            frame.rect_clipped(Rect::new(rect.x, rect.y, 1.0, rect.h), 0.0, border, rect);
+            frame.rect_clipped(
+                Rect::new(rect.right() - 1.0, rect.y, 1.0, rect.h),
+                0.0,
+                border,
+                rect,
+            );
+        } else if zoomed && is_active_pane {
             frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.accent, rect);
         }
     }
@@ -505,7 +539,7 @@ fn draw_pane(
         if jumped.is_some_and(|b| b.command == number) {
             marks.push((0, usize::from(tab.size.cols), p.current_line));
         }
-        if let Some((start, end)) = tab.selected_cols(number) {
+        if let Some((start, end)) = app.selected_cols_for(tab, number) {
             let sel = if focused {
                 p.selection
             } else {

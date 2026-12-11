@@ -8,13 +8,8 @@ impl TincApp {
         if self.settings.open || self.tabs.get(self.active).is_none() {
             return;
         }
-        let Some(modes) = self.tabs.get(self.active).map(|t| t.modes) else {
-            return;
-        };
         let quoted = format!("{} ", shell_quote_path(path));
-        let mut bytes = Vec::new();
-        input::paste(&quoted, modes, &mut bytes);
-        self.send_input(bytes);
+        self.paste_text_to_active(&quoted);
     }
 
     /// 处理修饰键状态变化：更新 `hover_link` 与 `option_side`。
@@ -432,11 +427,16 @@ impl TincApp {
                                 self.split_active_tab();
                                 return;
                             }
+                            'i' if m.alt_key() => {
+                                self.toggle_broadcast_input();
+                                return;
+                            }
                             'f' => {
                                 self.open_find();
                                 return;
                             }
                             'a' => {
+                                self.rect_select = None;
                                 if let Some(tab) = self.tabs.get_mut(self.active) {
                                     tab.select_all();
                                     self.request_redraw();
@@ -536,6 +536,7 @@ impl TincApp {
         let (modes, keyboard) = (tab.modes, tab.keyboard);
         let option_meta = self.option_is_meta();
         if let Some(bytes) = encode_key(event, m, option_meta, modes, keyboard) {
+            self.rect_select = None;
             if let Some(tab) = self.tabs.get_mut(self.active) {
                 tab.selection = None;
             }
@@ -661,7 +662,14 @@ impl TincApp {
         // 粘贴，借此知道用户按了粘贴并自己读系统剪贴板（如 Claude Code、Codex）；未开括号粘贴
         // 时编码为空，不会往终端写任何字节。
         let text = cb.get_text().unwrap_or_default();
-        if input::paste_needs_confirm(&text, modes) {
+        let needs_confirm = if self.active_tab_broadcast().is_some() {
+            self.tabs
+                .get(self.active)
+                .is_some_and(|t| t.panes().any(|p| input::paste_needs_confirm(&text, p.modes)))
+        } else {
+            input::paste_needs_confirm(&text, modes)
+        };
+        if needs_confirm {
             let lines = text.lines().count().max(2);
             self.open_confirm(
                 "确认粘贴多行内容？".to_owned(),
@@ -672,9 +680,7 @@ impl TincApp {
             );
             return;
         }
-        let mut bytes = Vec::new();
-        input::paste(&text, modes, &mut bytes);
-        self.send_input(bytes);
+        self.paste_text_to_active(&text);
     }
 
     pub(super) fn copy_selection(&mut self) {
@@ -682,7 +688,7 @@ impl TincApp {
             return;
         };
         let tab_id = tab.id;
-        match tab.selected_text() {
+        match self.selected_text_for(tab, false) {
             Ok(Some(text)) => {
                 if let Some(cb) = &mut self.clipboard {
                     let _ = cb.set_text(text);
@@ -741,6 +747,7 @@ impl TincApp {
             }
             Focus::Terminal => {
                 if !self.settings.open {
+                    self.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.selection = None;
                     }
