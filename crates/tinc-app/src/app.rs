@@ -191,6 +191,8 @@ pub(crate) enum HeaderHit {
     Tab(usize),
     /// 第 `usize` 个标签的关闭按钮。
     Close(usize),
+    /// 第 `usize` 个已固定标签的取消固定按钮。
+    Unpin(usize),
     /// 新建标签按钮 `+`。
     New,
     /// 顶栏右侧「连接至…」SSH 目标下拉按钮。
@@ -474,8 +476,8 @@ pub struct TincApp {
     pub active: usize,
     /// 待新建的终端队列。
     pub(crate) pending_spawns: Vec<PendingSpawn>,
-    /// 启动待恢复的会话（握手完成后应用）。
-    restore_state: Option<state::TincState>,
+    /// 启动待恢复的单窗口会话（握手完成后应用）。
+    restore_state: Option<state::SavedWindow>,
     /// 新版本首次启动时待写入首个活动终端窗格的 `--help` 欢迎字节流（可选绑定目标窗格 ID）。
     welcome_replay: Option<(Option<u16>, Vec<u8>)>,
     /// 正在重命名的标签 `(tab_id, field)`。
@@ -546,6 +548,8 @@ pub struct TincApp {
     open_window: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳配置已变更（广播给其他窗口）。
     notify_config: Arc<dyn Fn() + Send + Sync>,
+    /// 通知外壳汇总所有窗口状态并写回 `state.json`。
+    save_state_cb: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳命令行入口授权安装/卸载已完成。
     #[cfg(target_os = "macos")]
     notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
@@ -578,10 +582,11 @@ impl TincApp {
         wake: Arc<dyn Fn() + Send + Sync>,
         open_window: Arc<dyn Fn() + Send + Sync>,
         notify_config: Arc<dyn Fn() + Send + Sync>,
+        save_state_cb: Arc<dyn Fn() + Send + Sync>,
         #[cfg(target_os = "macos")] notify_shell_command: Arc<
             dyn Fn(crate::shell_command::Done) + Send + Sync,
         >,
-        restore_state: Option<state::TincState>,
+        restore_state: Option<state::SavedWindow>,
     ) -> Self {
         let fonts = ViewFonts::of(&config);
         let metrics = TextMetrics::of(&font_system, &fonts);
@@ -702,6 +707,7 @@ impl TincApp {
             wake,
             open_window,
             notify_config,
+            save_state_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             last_draw: None,

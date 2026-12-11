@@ -11,11 +11,11 @@ impl TincApp {
         self.state_save_due = Some(Instant::now() + STATE_SAVE_DELAY);
     }
 
-    /// 将当前窗口大小/位置、多标签与拆分状态保存到 `state.json`。
-    pub fn save_state(&mut self) {
+    /// 采集当前窗口的会话快照（供多窗口外壳汇总写入 `state.json`）。
+    pub(crate) fn snapshot_state(&mut self) -> Option<state::SavedWindow> {
         self.state_save_due = None;
         if self.is_quick_terminal {
-            return;
+            return None;
         }
         let window = self.window_frame_now();
         let mut saved_tabs = Vec::new();
@@ -36,24 +36,112 @@ impl TincApp {
                     }
                 })
                 .collect();
-            let layout = self
+            let (layout, pinned) = self
                 .split_layouts
                 .get(ti)
-                .and_then(|l| l.root.to_saved(&pane_ids));
+                .map(|l| (l.root.to_saved(&pane_ids), l.pinned))
+                .unwrap_or((None, false));
             saved_tabs.push(state::SavedTab {
                 name: tab.name.clone(),
                 panes,
                 pane_at: tab.pane_at(),
                 layout,
+                pinned,
             });
         }
-        let snapshot = state::TincState {
-            last_version: Some(winc_version::VERSION.to_owned()),
+        Some(state::SavedWindow {
             window,
             active: self.active.min(saved_tabs.len().saturating_sub(1)),
             tabs: saved_tabs,
-        };
-        snapshot.save();
+        })
+    }
+
+    /// 通知外壳汇总所有窗口状态并写回 `state.json`。
+    pub fn save_state(&mut self) {
+        self.state_save_due = None;
+        if self.is_quick_terminal {
+            return;
+        }
+        (self.save_state_cb)();
+    }
+
+    /// 判断第 `index` 个标签是否已固定。
+    pub(crate) fn is_tab_pinned(&self, index: usize) -> bool {
+        self.split_layouts.get(index).is_some_and(|l| l.pinned)
+    }
+
+    /// 返回当前窗口已固定的标签数量（均位于标签栏最左侧）。
+    pub(crate) fn pinned_tab_count(&self) -> usize {
+        self.split_layouts.iter().filter(|l| l.pinned).count()
+    }
+
+    /// 固定或取消固定第 `index` 个标签，并自动归位到固定区/普通区边界（对齐 Winc `03f03ec2`）。
+    pub(crate) fn toggle_pin_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() || index >= self.split_layouts.len() {
+            return;
+        }
+        let was_pinned = self.split_layouts[index].pinned;
+        if !was_pinned {
+            let dest = self.pinned_tab_count();
+            self.split_layouts[index].pinned = true;
+            if dest < index {
+                let tab = self.tabs.remove(index);
+                self.tabs.insert(dest, tab);
+                let layout = self.split_layouts.remove(index);
+                self.split_layouts.insert(dest, layout);
+                if self.active == index {
+                    self.active = dest;
+                } else if self.active >= dest && self.active < index {
+                    self.active += 1;
+                }
+            }
+        } else {
+            let dest = self.pinned_tab_count().saturating_sub(1);
+            self.split_layouts[index].pinned = false;
+            if index < dest {
+                let tab = self.tabs.remove(index);
+                self.tabs.insert(dest, tab);
+                let layout = self.split_layouts.remove(index);
+                self.split_layouts.insert(dest, layout);
+                if self.active == index {
+                    self.active = dest;
+                } else if self.active > index && self.active <= dest {
+                    self.active -= 1;
+                }
+            }
+        }
+        self.mark_state_dirty();
+        self.request_redraw();
+    }
+
+    /// 关闭除 `keep_index` 与已固定标签外的所有其他标签。
+    pub(crate) fn close_other_tabs(&mut self, keep_index: usize) {
+        let mut ids = Vec::new();
+        let mut busy = Vec::new();
+        for (i, tab) in self.tabs.iter().enumerate() {
+            if i == keep_index || self.is_tab_pinned(i) {
+                continue;
+            }
+            ids.extend(tab.panes().map(|p| p.id));
+            busy.extend(tab.panes().filter_map(|p| p.busy()));
+        }
+        if ids.is_empty() {
+            return;
+        }
+        if !busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
+            let title = t!("terminal-close-confirm", name = busy.join(", "));
+            self.open_confirm(
+                title,
+                t!("terminal-close-confirm-detail").to_owned(),
+                t!("common-close").to_owned(),
+                true,
+                ConfirmAction::ClosePanes(ids),
+            );
+            return;
+        }
+        for id in ids {
+            self.close_pane_by_id(id);
+        }
     }
 
 
@@ -779,7 +867,7 @@ impl TincApp {
             if !panes.is_empty() {
                 let pane_ids: Vec<u16> = panes.iter().map(|p| p.id).collect();
                 let shares: Vec<(u16, f32)> = panes.iter().map(|p| (p.id, p.share)).collect();
-                let layout = saved_tab
+                let mut layout = saved_tab
                     .layout
                     .as_ref()
                     .and_then(|saved| layout::SplitNode::from_saved(saved, &pane_ids))
@@ -787,8 +875,10 @@ impl TincApp {
                         root,
                         zoomed: None,
                         broadcast: false,
+                        pinned: false,
                     })
                     .unwrap_or_else(|| TabLayout::from_horizontal_panes(&shares));
+                layout.pinned = saved_tab.pinned;
                 let index = self.tabs.len();
                 put_group(&mut self.tabs, index, panes, saved_tab.pane_at);
                 self.split_layouts.push(layout);

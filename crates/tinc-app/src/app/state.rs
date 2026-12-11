@@ -1,7 +1,9 @@
 //! Tinc 独立会话状态持久化（`state.json`）。
 //!
-//! 存放于 Tinc 独立配置目录中，仅保存 Tinc 的窗口大小/位置、多标签与拆分终端树。
+//! 存放于 Tinc 独立配置目录中，支持多窗口快照（窗口大小/位置、活动窗口、多标签、固定状态与拆分终端树），
+//! 并向后兼容旧版单窗口 `state.json` 格式。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use winc_config::{Json, WindowFrame};
@@ -33,6 +35,8 @@ pub(crate) struct SavedPane {
 pub(crate) struct SavedTab {
     /// 用户自定义标签名（未自定义时为空）。
     pub name: String,
+    /// 是否已固定（居左且在「关闭其他标签」中保留）。
+    pub pinned: bool,
     /// 标签内的全部拆分窗格（至少 1 个）。
     pub panes: Vec<SavedPane>,
     /// 前台窗格位置。
@@ -41,11 +45,9 @@ pub(crate) struct SavedTab {
     pub layout: Option<crate::app::layout::SavedLayout>,
 }
 
-/// Tinc 独立会话状态。
+/// 单个独立终端窗口的持久化快照。
 #[derive(Debug, Clone, Default)]
-pub(crate) struct TincState {
-    /// 上次启动并展示过版本欢迎帮助的 Tinc 版本号。
-    pub last_version: Option<String>,
+pub(crate) struct SavedWindow {
     /// 上次记录的窗口大小、位置与最大化状态（对齐 Winc `WindowFrame`）。
     pub window: Option<WindowFrame>,
     /// 活动标签下标。
@@ -54,21 +56,26 @@ pub(crate) struct TincState {
     pub tabs: Vec<SavedTab>,
 }
 
+/// Tinc 独立多窗口会话状态。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TincState {
+    /// 上次启动并展示过版本欢迎帮助的 Tinc 版本号。
+    pub last_version: Option<String>,
+    /// 最后聚焦的窗口在 `windows` 中的下标。
+    pub focused: usize,
+    /// 所有打开的普通终端窗口快照（不含下拉终端）。
+    pub windows: Vec<SavedWindow>,
+}
+
 /// 返回 Tinc 独立会话状态文件 `state.json` 的存放路径。
 pub(crate) fn state_path() -> Option<PathBuf> {
     crate::paths::state_path()
 }
 
 impl TincState {
-    /// 从 `state.json` 读取上次保存的会话；不存在或解析失败时返回默认值。
-    pub(crate) fn load() -> Self {
-        let Some(path) = state_path() else {
-            return Self::default();
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        let Some(json) = Json::parse(&text) else {
+    /// 从 JSON 文本解析会话状态（同时兼容新版多窗口与旧版单窗口格式）。
+    pub(crate) fn parse_str(text: &str) -> Self {
+        let Some(json) = Json::parse(text) else {
             return Self::default();
         };
         let Some(obj) = json.as_object() else {
@@ -80,78 +87,119 @@ impl TincState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let window = parse_window_frame(obj);
-        let active = obj
-            .get("active")
-            .and_then(Json::as_number)
-            .map_or(0, |n| n.max(0.0) as usize);
-        let mut tabs = Vec::new();
-        if let Some(arr) = obj.get("tabs").and_then(Json::as_array) {
-            for item in arr {
-                let Some(tab_obj) = item.as_object() else {
-                    continue;
-                };
-                let name = tab_obj
-                    .get("name")
-                    .and_then(Json::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                let pane_at = tab_obj
-                    .get("paneAt")
-                    .and_then(Json::as_number)
-                    .map_or(0, |n| n.max(0.0) as usize);
-                let mut panes = Vec::new();
-                if let Some(pane_arr) = tab_obj.get("panes").and_then(Json::as_array) {
-                    for p in pane_arr {
-                        let Some(p_obj) = p.as_object() else {
-                            continue;
-                        };
-                        let cwd = p_obj
-                            .get("cwd")
-                            .and_then(Json::as_str)
-                            .unwrap_or("")
-                            .to_owned();
-                        let share = p_obj
-                            .get("share")
-                            .and_then(Json::as_number)
-                            .map_or(1.0, |s| (s as f32).clamp(0.1, 100.0));
-                        let hc = p_obj
-                            .get("hc")
-                            .and_then(Json::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned);
-                        let hc_attached = p_obj
-                            .get("hcAttached")
-                            .and_then(Json::as_bool)
-                            .unwrap_or(false);
-                        panes.push(SavedPane {
-                            cwd,
-                            share,
-                            hc,
-                            hc_attached,
-                        });
+        if let Some(win_arr) = obj.get("windows").and_then(Json::as_array) {
+            let mut windows = Vec::new();
+            for item in win_arr {
+                if let Some(win_obj) = item.as_object() {
+                    let saved = parse_saved_window(win_obj);
+                    if saved.window.is_some() || !saved.tabs.is_empty() {
+                        windows.push(saved);
                     }
                 }
-                let layout = tab_obj
-                    .get("layout")
-                    .and_then(crate::app::layout::SavedLayout::from_json);
-                if !panes.is_empty() {
-                    tabs.push(SavedTab {
-                        name,
-                        pane_at: pane_at.min(panes.len().saturating_sub(1)),
-                        panes,
-                        layout,
-                    });
-                }
             }
+            let focused = obj
+                .get("focused")
+                .and_then(Json::as_number)
+                .map_or(0, |n| n.max(0.0) as usize)
+                .min(windows.len().saturating_sub(1));
+            return Self {
+                last_version,
+                focused,
+                windows,
+            };
         }
+        // 兼容旧版单窗口顶层格式。
+        let single = parse_saved_window(obj);
+        let windows = if single.window.is_some() || !single.tabs.is_empty() {
+            vec![single]
+        } else {
+            Vec::new()
+        };
         Self {
             last_version,
-            window,
-            active: active.min(tabs.len().saturating_sub(1)),
-            tabs,
+            focused: 0,
+            windows,
         }
+    }
+
+    /// 从 `state.json` 读取上次保存的会话；不存在或解析失败时返回默认值。
+    pub(crate) fn load() -> Self {
+        let Some(path) = state_path() else {
+            return Self::default();
+        };
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        Self::parse_str(&text)
+    }
+
+    /// 序列化为 `state.json` 文本。
+    pub(crate) fn to_json_string(&self) -> String {
+        let mut out = String::from("{\n");
+        if let Some(ver) = self.last_version.as_deref().filter(|s| !s.is_empty()) {
+            out.push_str(&format!("  \"lastVersion\": {},\n", json_string(ver)));
+        }
+        let focused = self.focused.min(self.windows.len().saturating_sub(1));
+        out.push_str(&format!("  \"focused\": {focused},\n"));
+        out.push_str("  \"windows\": [\n");
+        for (wi, win) in self.windows.iter().enumerate() {
+            out.push_str("    {\n");
+            if let Some(frame) = win.window {
+                out.push_str("      \"window\": {\n");
+                if let Some((x, y)) = frame.position {
+                    out.push_str(&format!("        \"x\": {:.0},\n", x));
+                    out.push_str(&format!("        \"y\": {:.0},\n", y));
+                }
+                out.push_str(&format!(
+                    "        \"width\": {:.0},\n",
+                    frame.width.max(MIN_WIDTH)
+                ));
+                out.push_str(&format!(
+                    "        \"height\": {:.0},\n",
+                    frame.height.max(MIN_HEIGHT)
+                ));
+                out.push_str(&format!("        \"scale\": {:.3},\n", frame.scale.max(0.25)));
+                out.push_str(&format!("        \"maximized\": {}\n", frame.maximized));
+                out.push_str("      },\n");
+            }
+            out.push_str(&format!("      \"active\": {},\n", win.active));
+            out.push_str("      \"tabs\": [\n");
+            for (ti, tab) in win.tabs.iter().enumerate() {
+                out.push_str("        {\n");
+                out.push_str(&format!("          \"name\": {},\n", json_string(&tab.name)));
+                if tab.pinned {
+                    out.push_str("          \"pinned\": true,\n");
+                }
+                out.push_str(&format!("          \"paneAt\": {},\n", tab.pane_at));
+                if let Some(layout) = &tab.layout {
+                    out.push_str(&format!("          \"layout\": {},\n", layout.to_json()));
+                }
+                out.push_str("          \"panes\": [\n");
+                for (pi, pane) in tab.panes.iter().enumerate() {
+                    let comma = if pi + 1 < tab.panes.len() { "," } else { "" };
+                    let mut extra = String::new();
+                    if let Some(addr) = &pane.hc {
+                        extra.push_str(&format!(", \"hc\": {}", json_string(addr)));
+                        if pane.hc_attached {
+                            extra.push_str(", \"hcAttached\": true");
+                        }
+                    }
+                    out.push_str(&format!(
+                        "            {{ \"cwd\": {}, \"share\": {:.3}{extra} }}{comma}\n",
+                        json_string(&pane.cwd),
+                        pane.share
+                    ));
+                }
+                out.push_str("          ]\n");
+                let comma = if ti + 1 < win.tabs.len() { "," } else { "" };
+                out.push_str(&format!("        }}{comma}\n"));
+            }
+            out.push_str("      ]\n");
+            let comma = if wi + 1 < self.windows.len() { "," } else { "" };
+            out.push_str(&format!("    }}{comma}\n"));
+        }
+        out.push_str("  ]\n}\n");
+        out
     }
 
     /// 将当前会话状态写入 `state.json`。
@@ -162,57 +210,91 @@ impl TincState {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let mut out = String::from("{\n");
-        if let Some(ver) = self.last_version.as_deref().filter(|s| !s.is_empty()) {
-            out.push_str(&format!("  \"lastVersion\": {},\n", json_string(ver)));
-        }
-        if let Some(frame) = self.window {
-            out.push_str("  \"window\": {\n");
-            if let Some((x, y)) = frame.position {
-                out.push_str(&format!("    \"x\": {:.0},\n", x));
-                out.push_str(&format!("    \"y\": {:.0},\n", y));
-            }
-            out.push_str(&format!("    \"width\": {:.0},\n", frame.width.max(MIN_WIDTH)));
-            out.push_str(&format!("    \"height\": {:.0},\n", frame.height.max(MIN_HEIGHT)));
-            out.push_str(&format!("    \"scale\": {:.3},\n", frame.scale.max(0.25)));
-            out.push_str(&format!("    \"maximized\": {}\n", frame.maximized));
-            out.push_str("  },\n");
-        }
-        out.push_str(&format!("  \"active\": {},\n", self.active));
-        out.push_str("  \"tabs\": [\n");
-        for (ti, tab) in self.tabs.iter().enumerate() {
-            out.push_str("    {\n");
-            out.push_str(&format!("      \"name\": {},\n", json_string(&tab.name)));
-            out.push_str(&format!("      \"paneAt\": {},\n", tab.pane_at));
-            if let Some(layout) = &tab.layout {
-                out.push_str(&format!("      \"layout\": {},\n", layout.to_json()));
-            }
-            out.push_str("      \"panes\": [\n");
-            for (pi, pane) in tab.panes.iter().enumerate() {
-                let comma = if pi + 1 < tab.panes.len() { "," } else { "" };
-                let mut extra = String::new();
-                if let Some(addr) = &pane.hc {
-                    extra.push_str(&format!(", \"hc\": {}", json_string(addr)));
-                    if pane.hc_attached {
-                        extra.push_str(", \"hcAttached\": true");
-                    }
-                }
-                out.push_str(&format!(
-                    "        {{ \"cwd\": {}, \"share\": {:.3}{extra} }}{comma}\n",
-                    json_string(&pane.cwd),
-                    pane.share
-                ));
-            }
-            out.push_str("      ]\n");
-            let comma = if ti + 1 < self.tabs.len() { "," } else { "" };
-            out.push_str(&format!("    }}{comma}\n"));
-        }
-        out.push_str("  ]\n}\n");
+        let out = self.to_json_string();
         let _ = crate::paths::write_atomic(&path, &out, false);
     }
 }
 
-fn parse_window_frame(obj: &std::collections::BTreeMap<String, Json>) -> Option<WindowFrame> {
+fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
+    let window = parse_window_frame(obj);
+    let active = obj
+        .get("active")
+        .and_then(Json::as_number)
+        .map_or(0, |n| n.max(0.0) as usize);
+    let mut tabs = Vec::new();
+    if let Some(arr) = obj.get("tabs").and_then(Json::as_array) {
+        for item in arr {
+            let Some(tab_obj) = item.as_object() else {
+                continue;
+            };
+            let name = tab_obj
+                .get("name")
+                .and_then(Json::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let pinned = tab_obj
+                .get("pinned")
+                .and_then(Json::as_bool)
+                .unwrap_or(false);
+            let pane_at = tab_obj
+                .get("paneAt")
+                .and_then(Json::as_number)
+                .map_or(0, |n| n.max(0.0) as usize);
+            let mut panes = Vec::new();
+            if let Some(pane_arr) = tab_obj.get("panes").and_then(Json::as_array) {
+                for p in pane_arr {
+                    let Some(p_obj) = p.as_object() else {
+                        continue;
+                    };
+                    let cwd = p_obj
+                        .get("cwd")
+                        .and_then(Json::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let share = p_obj
+                        .get("share")
+                        .and_then(Json::as_number)
+                        .map_or(1.0, |s| (s as f32).clamp(0.1, 100.0));
+                    let hc = p_obj
+                        .get("hc")
+                        .and_then(Json::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let hc_attached = p_obj
+                        .get("hcAttached")
+                        .and_then(Json::as_bool)
+                        .unwrap_or(false);
+                    panes.push(SavedPane {
+                        cwd,
+                        share,
+                        hc,
+                        hc_attached,
+                    });
+                }
+            }
+            let layout = tab_obj
+                .get("layout")
+                .and_then(crate::app::layout::SavedLayout::from_json);
+            if !panes.is_empty() {
+                tabs.push(SavedTab {
+                    name,
+                    pinned,
+                    pane_at: pane_at.min(panes.len().saturating_sub(1)),
+                    panes,
+                    layout,
+                });
+            }
+        }
+    }
+    SavedWindow {
+        window,
+        active: active.min(tabs.len().saturating_sub(1)),
+        tabs,
+    }
+}
+
+fn parse_window_frame(obj: &BTreeMap<String, Json>) -> Option<WindowFrame> {
     if let Some(win) = obj.get("window").and_then(Json::as_object) {
         let width = win
             .get("width")
@@ -277,4 +359,79 @@ fn json_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multi_window_and_pinned_tab_roundtrip() {
+        let state = TincState {
+            last_version: Some("0.1.0".to_owned()),
+            focused: 1,
+            windows: vec![
+                SavedWindow {
+                    window: Some(WindowFrame {
+                        position: Some((100.0, 200.0)),
+                        width: 1100.0,
+                        height: 760.0,
+                        scale: 2.0,
+                        maximized: false,
+                    }),
+                    active: 0,
+                    tabs: vec![SavedTab {
+                        name: "prod".to_owned(),
+                        pinned: true,
+                        pane_at: 0,
+                        layout: None,
+                        panes: vec![SavedPane {
+                            cwd: "/tmp".to_owned(),
+                            share: 1.0,
+                            hc: None,
+                            hc_attached: false,
+                        }],
+                    }],
+                },
+                SavedWindow {
+                    window: None,
+                    active: 0,
+                    tabs: vec![SavedTab {
+                        name: String::new(),
+                        pinned: false,
+                        pane_at: 0,
+                        layout: None,
+                        panes: vec![SavedPane {
+                            cwd: "/Users".to_owned(),
+                            share: 1.0,
+                            hc: None,
+                            hc_attached: false,
+                        }],
+                    }],
+                },
+            ],
+        };
+        let parsed = TincState::parse_str(&state.to_json_string());
+        assert_eq!(parsed.last_version.as_deref(), Some("0.1.0"));
+        assert_eq!(parsed.focused, 1);
+        assert_eq!(parsed.windows.len(), 2);
+        assert!(parsed.windows[0].tabs[0].pinned);
+        assert!(!parsed.windows[1].tabs[0].pinned);
+        assert_eq!(parsed.windows[0].tabs[0].name, "prod");
+    }
+
+    #[test]
+    fn legacy_single_window_state_remains_compatible() {
+        let legacy = r#"{
+            "lastVersion": "0.1.0",
+            "window": { "width": 900, "height": 600, "scale": 2.0, "maximized": false },
+            "active": 0,
+            "tabs": [{ "name": "dev", "paneAt": 0, "panes": [{ "cwd": "/tmp", "share": 1.0 }] }]
+        }"#;
+        let parsed = TincState::parse_str(legacy);
+        assert_eq!(parsed.windows.len(), 1);
+        assert_eq!(parsed.focused, 0);
+        assert_eq!(parsed.windows[0].tabs[0].name, "dev");
+        assert!(!parsed.windows[0].tabs[0].pinned);
+    }
 }

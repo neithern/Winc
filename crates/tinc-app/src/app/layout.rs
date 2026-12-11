@@ -56,7 +56,7 @@ pub(crate) struct SplitDivider {
     pub parent_rect: Rect,
 }
 
-/// 单个标签的分屏布局、临时最大化与广播输入状态。
+/// 单个标签的分屏布局、临时最大化、广播输入与固定标签状态。
 #[derive(Debug, Clone)]
 pub(crate) struct TabLayout {
     pub root: SplitNode,
@@ -64,6 +64,8 @@ pub(crate) struct TabLayout {
     pub zoomed: Option<u16>,
     /// 是否将键盘、输入法与粘贴输入同时广播到本标签所有窗格。
     pub broadcast: bool,
+    /// 该标签是否已固定在标签栏左侧（固定后不显示关闭按钮、中键不关闭）。
+    pub pinned: bool,
 }
 
 /// 用于 `state.json` 持久化的分屏布局树（叶子保存 `panes` 数组下标）。
@@ -270,6 +272,7 @@ impl TabLayout {
             root: SplitNode::Pane(id),
             zoomed: None,
             broadcast: false,
+            pinned: false,
         }
     }
 
@@ -293,6 +296,7 @@ impl TabLayout {
             root: build(panes),
             zoomed: None,
             broadcast: false,
+            pinned: false,
         }
     }
 
