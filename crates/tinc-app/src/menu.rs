@@ -23,6 +23,12 @@ pub enum MenuCommand {
     ToggleBroadcastInput,
     /// 显示或隐藏全局下拉终端。
     ToggleQuickTerminal,
+    /// 打开或关闭 Agent 状态总览与快速回复面板（`⇧⌘A`）。
+    ToggleAgentPanel,
+    /// 切换当前窗格的外部写入锁定保护（`⇧⌘L`）。
+    ToggleLockPane,
+    /// 将当前选区或最近失败命令发送给 Agent 窗格（`⇧⌘E`）。
+    SendToAgent,
     /// 关闭当前窗格或标签（`⌘W`）。
     ClosePane,
     /// 关闭当前窗口（`⇧⌘W`）。
@@ -81,6 +87,8 @@ pub enum MenuCommand {
     CopyOutput(u32),
     /// 重新运行指定命令块 ID 的命令。
     RerunCommand(u32),
+    /// 将指定命令块 ID 的命令与输出发给 Agent 窗格。
+    SendBlockToAgent(u32),
     /// 将界面字体恢复为系统默认。
     UiFontDefault,
     /// 将界面主字体设为 [`cpui_render::installed_fonts`] 中的指定下标。
@@ -130,6 +138,7 @@ const ATTACH_HC_BASE: isize = 800_000;
 const COPY_HC_ADDR_BASE: isize = 900_000;
 const REMOTE_HC_MACHINE_BASE: isize = 1_000_000;
 const CONNECT_SSH_BASE: isize = 1_100_000;
+const SEND_BLOCK_AGENT_BASE: isize = 1_200_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -145,6 +154,9 @@ impl MenuCommand {
             Self::ToggleZoomPane => 34,
             Self::ToggleBroadcastInput => 39,
             Self::ToggleQuickTerminal => 40,
+            Self::ToggleAgentPanel => 41,
+            Self::ToggleLockPane => 42,
+            Self::SendToAgent => 43,
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
@@ -190,11 +202,15 @@ impl MenuCommand {
             Self::CopyHcAddress(i) => COPY_HC_ADDR_BASE + i as isize,
             Self::NewHcTabOnMachine(i) => REMOTE_HC_MACHINE_BASE + i as isize,
             Self::ConnectSshHost(i) => CONNECT_SSH_BASE + i as isize,
+            Self::SendBlockToAgent(id) => SEND_BLOCK_AGENT_BASE + id as isize,
         }
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= SEND_BLOCK_AGENT_BASE {
+            return Some(Self::SendBlockToAgent((tag - SEND_BLOCK_AGENT_BASE) as u32));
+        }
         if tag >= CONNECT_SSH_BASE {
             return Some(Self::ConnectSshHost((tag - CONNECT_SSH_BASE) as usize));
         }
@@ -285,6 +301,9 @@ impl MenuCommand {
             38 => Self::FocusPaneDown,
             39 => Self::ToggleBroadcastInput,
             40 => Self::ToggleQuickTerminal,
+            41 => Self::ToggleAgentPanel,
+            42 => Self::ToggleLockPane,
+            43 => Self::SendToAgent,
             _ => return None,
         })
     }

@@ -614,6 +614,9 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::ToggleZoomPane => ("\r", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::ToggleBroadcastInput => ("i", MOD_COMMAND | MOD_OPTION),
         MenuCommand::ToggleQuickTerminal => ("", 0),
+        MenuCommand::ToggleAgentPanel => ("a", MOD_COMMAND | MOD_SHIFT),
+        MenuCommand::ToggleLockPane => ("l", MOD_COMMAND | MOD_SHIFT),
+        MenuCommand::SendToAgent => ("e", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::ClosePane | MenuCommand::CloseTab(_) => ("w", MOD_COMMAND),
         MenuCommand::CloseWindow => ("w", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Copy => ("c", MOD_COMMAND),
@@ -644,6 +647,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         | MenuCommand::CopyCommand(_)
         | MenuCommand::CopyOutput(_)
         | MenuCommand::RerunCommand(_)
+        | MenuCommand::SendBlockToAgent(_)
         | MenuCommand::UiFontDefault
         | MenuCommand::UiFont(_)
         | MenuCommand::UiFallbackFont(_)
@@ -701,10 +705,14 @@ unsafe fn build_main_menu() {
             }
         }
 
-        // 2. 「Shell」菜单。
+        // 2. 「Shell」菜单：按「新建 / 分屏 / 输入与 Agent / herdr-core / 关闭」分组整理。
         if let Some(menu) = new_menu("Shell") {
+            // 新建
             add_cmd_item(&menu, "新建标签", MenuCommand::NewTab, "t", MOD_COMMAND, delegate);
             add_cmd_item(&menu, "新建窗口", MenuCommand::NewWindow, "n", MOD_COMMAND, delegate);
+
+            // 分屏
+            add_separator(&menu);
             add_cmd_item(&menu, "向右拆分终端", MenuCommand::SplitRight, "d", MOD_COMMAND, delegate);
             add_cmd_item(
                 &menu,
@@ -714,6 +722,9 @@ unsafe fn build_main_menu() {
                 MOD_COMMAND | MOD_SHIFT,
                 delegate,
             );
+
+            // 输入与 Agent
+            add_separator(&menu);
             add_cmd_item(
                 &menu,
                 "广播输入到所有窗格",
@@ -722,15 +733,39 @@ unsafe fn build_main_menu() {
                 MOD_COMMAND | MOD_OPTION,
                 delegate,
             );
-            add_cmd_item(&menu, "附加到 herdr-core 终端…", MenuCommand::AttachHcMenu, "", 0, delegate);
             add_cmd_item(
                 &menu,
-                "在远程 herdr-core 机器新建终端…",
-                MenuCommand::RemoteHcMachinesMenu,
-                "",
-                0,
+                "锁定 / 解锁当前窗格",
+                MenuCommand::ToggleLockPane,
+                "l",
+                MOD_COMMAND | MOD_SHIFT,
                 delegate,
             );
+            add_cmd_item(
+                &menu,
+                "发送选区 / 命令给 Agent",
+                MenuCommand::SendToAgent,
+                "e",
+                MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
+
+            // herdr-core
+            add_separator(&menu);
+            if let Some(hc_menu) = new_menu("herdr-core") {
+                add_cmd_item(&hc_menu, "附加到运行中终端…", MenuCommand::AttachHcMenu, "", 0, delegate);
+                add_cmd_item(
+                    &hc_menu,
+                    "在远程机器新建终端…",
+                    MenuCommand::RemoteHcMachinesMenu,
+                    "",
+                    0,
+                    delegate,
+                );
+                append_submenu(&menu, "herdr-core", &hc_menu);
+            }
+
+            // 关闭
             add_separator(&menu);
             add_cmd_item(&menu, "关闭窗格", MenuCommand::ClosePane, "w", MOD_COMMAND, delegate);
             add_cmd_item(
@@ -764,11 +799,35 @@ unsafe fn build_main_menu() {
             append_submenu(main_menu, "编辑", &menu);
         }
 
-        // 4. 「视图」菜单。
+        // 4. 「视图」菜单：按「面板与关注 / 标签与窗格 / 命令与输出 / 显示缩放」分组整理。
         if let Some(menu) = new_menu("视图") {
-            add_cmd_item(&menu, "放大", MenuCommand::ZoomIn, "=", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, "缩小", MenuCommand::ZoomOut, "-", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, "实际大小", MenuCommand::ZoomReset, "0", MOD_COMMAND, delegate);
+            // 面板与关注
+            add_cmd_item(
+                &menu,
+                "Agent 总览",
+                MenuCommand::ToggleAgentPanel,
+                "a",
+                MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                "跳到需要关注的终端",
+                MenuCommand::NextAttention,
+                ".",
+                MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                "显示 / 隐藏下拉终端",
+                MenuCommand::ToggleQuickTerminal,
+                "",
+                0,
+                delegate,
+            );
+
+            // 标签与窗格
             add_separator(&menu);
             add_cmd_item(
                 &menu,
@@ -786,8 +845,6 @@ unsafe fn build_main_menu() {
                 MOD_COMMAND | MOD_SHIFT,
                 delegate,
             );
-            add_cmd_item(&menu, "上一个窗格", MenuCommand::PrevPane, "[", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, "下一个窗格", MenuCommand::NextPane, "]", MOD_COMMAND, delegate);
             add_cmd_item(
                 &menu,
                 "放大 / 还原当前窗格",
@@ -796,54 +853,60 @@ unsafe fn build_main_menu() {
                 MOD_COMMAND | MOD_SHIFT,
                 delegate,
             );
-            add_cmd_item(
-                &menu,
-                "显示 / 隐藏下拉终端",
-                MenuCommand::ToggleQuickTerminal,
-                "",
-                0,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                "切换到左侧窗格",
-                MenuCommand::FocusPaneLeft,
-                "\u{F702}",
-                MOD_COMMAND | MOD_OPTION,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                "切换到右侧窗格",
-                MenuCommand::FocusPaneRight,
-                "\u{F703}",
-                MOD_COMMAND | MOD_OPTION,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                "切换到上方窗格",
-                MenuCommand::FocusPaneUp,
-                "\u{F700}",
-                MOD_COMMAND | MOD_OPTION,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                "切换到下方窗格",
-                MenuCommand::FocusPaneDown,
-                "\u{F701}",
-                MOD_COMMAND | MOD_OPTION,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                "跳到需要关注的终端",
-                MenuCommand::NextAttention,
-                ".",
-                MOD_COMMAND | MOD_SHIFT,
-                delegate,
-            );
+            if let Some(pane_menu) = new_menu("切换窗格") {
+                add_cmd_item(
+                    &pane_menu,
+                    "上一个窗格",
+                    MenuCommand::PrevPane,
+                    "[",
+                    MOD_COMMAND,
+                    delegate,
+                );
+                add_cmd_item(
+                    &pane_menu,
+                    "下一个窗格",
+                    MenuCommand::NextPane,
+                    "]",
+                    MOD_COMMAND,
+                    delegate,
+                );
+                add_separator(&pane_menu);
+                add_cmd_item(
+                    &pane_menu,
+                    "切换到左侧窗格",
+                    MenuCommand::FocusPaneLeft,
+                    "\u{F702}",
+                    MOD_COMMAND | MOD_OPTION,
+                    delegate,
+                );
+                add_cmd_item(
+                    &pane_menu,
+                    "切换到右侧窗格",
+                    MenuCommand::FocusPaneRight,
+                    "\u{F703}",
+                    MOD_COMMAND | MOD_OPTION,
+                    delegate,
+                );
+                add_cmd_item(
+                    &pane_menu,
+                    "切换到上方窗格",
+                    MenuCommand::FocusPaneUp,
+                    "\u{F700}",
+                    MOD_COMMAND | MOD_OPTION,
+                    delegate,
+                );
+                add_cmd_item(
+                    &pane_menu,
+                    "切换到下方窗格",
+                    MenuCommand::FocusPaneDown,
+                    "\u{F701}",
+                    MOD_COMMAND | MOD_OPTION,
+                    delegate,
+                );
+                append_submenu(&menu, "切换窗格", &pane_menu);
+            }
+
+            // 命令与输出
             add_separator(&menu);
             add_cmd_item(
                 &menu,
@@ -877,6 +940,13 @@ unsafe fn build_main_menu() {
                 MOD_COMMAND | MOD_OPTION,
                 delegate,
             );
+
+            // 显示缩放
+            add_separator(&menu);
+            add_cmd_item(&menu, "放大", MenuCommand::ZoomIn, "=", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, "缩小", MenuCommand::ZoomOut, "-", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, "实际大小", MenuCommand::ZoomReset, "0", MOD_COMMAND, delegate);
+
             append_submenu(main_menu, "视图", &menu);
         }
 

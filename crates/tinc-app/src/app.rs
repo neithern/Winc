@@ -6,6 +6,7 @@ pub mod hc;
 mod perf;
 mod hc_ops;
 mod keyboard;
+pub(crate) mod agent_panel;
 mod ipc_ops;
 use ipc_ops::effective_status;
 /// 嵌套二叉分屏布局树与单窗格最大化。
@@ -21,7 +22,7 @@ pub mod state;
 pub mod terminal;
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -199,6 +200,8 @@ const FRAME_SETTLE: Duration = Duration::from_millis(500);
 pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 /// 按钮悬停工具提示淡入淡出时长（与 Winc 一致）。
 pub(crate) const TOOLTIP_FADE: Duration = Duration::from_millis(120);
+/// 外部 Agent 写入窗格后的边框与角标高亮持续时长。
+pub(crate) const EXTERNAL_WRITE_FLASH: Duration = Duration::from_millis(1400);
 
 /// 按钮悬停工具提示状态（延迟显示、淡入与离开淡出，与 Winc 一致）。
 #[derive(Debug, Default)]
@@ -224,6 +227,8 @@ pub(crate) enum Focus {
     Rename,
     /// 设置浮层左侧搜索框。
     SettingsSearch,
+    /// Agent 状态总览面板底部快速回复框。
+    AgentPanel,
 }
 
 /// 顶栏或终端浮层可点击命中项。
@@ -237,6 +242,10 @@ pub(crate) enum HeaderHit {
     New,
     /// 顶栏右侧「连接至…」SSH 目标下拉按钮。
     ConnectMenu,
+    /// 顶栏右侧 Agent 状态总览面板按钮。
+    AgentPanel,
+    /// 顶栏「已锁定」状态胶囊按钮（点击解锁当前窗格）。
+    LockPane,
     /// 拆分终端按钮。
     Split,
     /// 顶栏单窗格放大还原胶囊按钮。
@@ -516,6 +525,12 @@ pub struct TincApp {
     ipc_waiters: Vec<IpcWaiter>,
     /// 窗格语义标签映射表（`pane_id -> tag`，供 Agent 按角色/任务名定位窗格）。
     pub(crate) pane_tags: HashMap<u16, String>,
+    /// 已锁定的窗格编号集合（锁定后拒绝外部 IPC 写入）。
+    pub(crate) locked_panes: HashSet<u16>,
+    /// 外部写入高亮记录（`pane_id -> 写入时刻`，用于边框与角标淡出提示）。
+    pub(crate) external_writes: HashMap<u16, Instant>,
+    /// Agent 状态总览面板状态。
+    pub(crate) agent_panel: agent_panel::AgentPanelUi,
     /// Tinc 独立 `herdr-core` 后端配置（`hc.json`）。
     pub(crate) hc_config: hc::HcConfig,
     /// Tinc 独立交互偏好（`prefs.json`）。
@@ -675,6 +690,9 @@ impl TincApp {
             requests: Vec::new(),
             ipc_waiters: Vec::new(),
             pane_tags: HashMap::new(),
+            locked_panes: HashSet::new(),
+            external_writes: HashMap::new(),
+            agent_panel: agent_panel::AgentPanelUi::default(),
             hc_config,
             prefs: settings::TincPrefs::load(),
             pending_click_move: None,
@@ -858,6 +876,10 @@ impl TincApp {
             self.ime.field_preedit.clear();
         }
         if self.focus == Focus::SettingsSearch && !self.settings.open {
+            self.focus = Focus::Terminal;
+            self.ime.field_preedit.clear();
+        }
+        if self.focus == Focus::AgentPanel && !self.agent_panel.open {
             self.focus = Focus::Terminal;
             self.ime.field_preedit.clear();
         }
@@ -1140,6 +1162,13 @@ impl TincApp {
             {
                 return true;
             }
+        }
+        if self
+            .external_writes
+            .values()
+            .any(|at| at.elapsed() < EXTERNAL_WRITE_FLASH)
+        {
+            return true;
         }
         false
     }
@@ -1709,6 +1738,10 @@ impl TincApp {
         if let Some(tag) = self.pane_tags.remove(&old_id) {
             self.pane_tags.insert(new_id, tag);
         }
+        if self.locked_panes.remove(&old_id) {
+            self.locked_panes.insert(new_id);
+        }
+        self.external_writes.remove(&old_id);
         self.requests.retain(|&(_, tid, _)| tid != old_id);
         self.request_redraw();
     }
@@ -1903,6 +1936,45 @@ impl TincApp {
         let total = tab.pane_count();
         let layout = self.split_layouts.get(self.active)?;
         (total > 1 && layout.broadcast).then_some(total)
+    }
+
+    /// 判断指定窗格是否处于锁定保护状态（拒绝外部 IPC 写入）。
+    pub(crate) fn is_pane_locked(&self, id: u16) -> bool {
+        self.locked_panes.contains(&id)
+    }
+
+    /// 判断当前活动窗格是否已锁定。
+    pub(crate) fn active_pane_locked(&self) -> bool {
+        self.tabs
+            .get(self.active)
+            .is_some_and(|t| self.locked_panes.contains(&t.id))
+    }
+
+    /// 切换指定窗格的锁定保护状态。
+    pub(crate) fn toggle_lock_pane(&mut self, id: u16) {
+        if !self.locked_panes.remove(&id) {
+            self.locked_panes.insert(id);
+        }
+        self.request_redraw();
+    }
+
+    /// 切换当前活动窗格的锁定保护状态（`⇧⌘L`）。
+    pub(crate) fn toggle_lock_active_pane(&mut self) {
+        if let Some(id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.toggle_lock_pane(id);
+        }
+    }
+
+    /// 返回指定窗格外部写入高亮的当前不透明度（0.0–1.0）。
+    pub(crate) fn external_write_alpha(&self, id: u16) -> f32 {
+        let Some(at) = self.external_writes.get(&id) else {
+            return 0.0;
+        };
+        let elapsed = at.elapsed();
+        if elapsed >= EXTERNAL_WRITE_FLASH {
+            return 0.0;
+        }
+        (1.0 - elapsed.as_secs_f32() / EXTERNAL_WRITE_FLASH.as_secs_f32()).clamp(0.0, 1.0)
     }
 
     /// 若指定窗格当前处于矩形（列）选择状态，返回 `(起始行, 结束行, 起始列, 结束列)`。
@@ -2171,6 +2243,8 @@ impl TincApp {
             self.rect_select = None;
         }
         self.pane_tags.remove(&id);
+        self.locked_panes.remove(&id);
+        self.external_writes.remove(&id);
         self.requests.retain(|&(_, tab_id, _)| tab_id != id);
         self.notify_ipc_waiters(id, WaitEvent::Closed);
         if self.find.as_ref().is_some_and(|f| f.tab == id) {
@@ -3763,6 +3837,24 @@ impl TincApp {
                 }
             }
         }
+        if !self.external_writes.is_empty() {
+            let before = self.external_writes.len();
+            self.external_writes
+                .retain(|_, at| now.duration_since(*at) < EXTERNAL_WRITE_FLASH);
+            if self.external_writes.len() != before {
+                redraw = true;
+            }
+            if !self.external_writes.is_empty() {
+                if animations && use_display_link {
+                    run_display_link = true;
+                } else {
+                    let next = now + Duration::from_millis(16);
+                    due = Some(due.map_or(next, |d| d.min(next)));
+                    redraw = true;
+                }
+            }
+        }
+
         let minimized = self.is_minimized();
         if minimized {
             run_display_link = false;
@@ -3809,13 +3901,14 @@ impl TincApp {
             && match self.focus {
                 Focus::Terminal => {
                     !self.settings.open
+                        && !self.agent_panel.open
                         && self.tabs.get(self.active).is_some_and(|t| {
                             t.cursor.visible
                                 && t.ended.is_none()
                                 && self.terminal_cursor(t.cursor).1
                         })
                 }
-                Focus::Find | Focus::Rename | Focus::SettingsSearch => true,
+                Focus::Find | Focus::Rename | Focus::SettingsSearch | Focus::AgentPanel => true,
             };
         if needs_blink {
             if now >= self.blink_at {

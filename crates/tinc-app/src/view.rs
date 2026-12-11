@@ -26,6 +26,7 @@ pub(in crate::view) mod fields;
 
 pub(in crate::view) use fields::draw_bar_field;
 
+pub(in crate::view) mod agent_panel;
 pub(in crate::view) mod confirm;
 pub(in crate::view) mod settings;
 pub(in crate::view) mod terminal;
@@ -145,6 +146,9 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     terminal::draw(app, frame);
     if app.settings.open {
         settings::draw(app, frame);
+    }
+    if app.agent_panel.open {
+        agent_panel::draw(app, frame);
     }
     if app.confirm.is_some() {
         confirm::draw(app, frame);

@@ -13,7 +13,7 @@ pub(in crate::view) const TIP_LINE: f32 = 18.0;
 
 /// 统一绘制当前活动层（设置浮层或主窗口）的悬停工具提示。
 pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    if !matches!(app.drag, Drag::None) {
+    if !matches!(app.drag, Drag::None) || app.agent_panel.open {
         return;
     }
 
