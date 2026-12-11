@@ -128,7 +128,7 @@ impl TincApp {
     }
 
     /// 调整 macOS 红绿灯按钮位置使其在顶栏中垂直居中，并同步顶栏左侧避让宽度。
-    pub(super) fn place_traffic_lights(&mut self) {
+    pub(crate) fn place_traffic_lights(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(window) = &self.window {
             let zoom = f64::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;

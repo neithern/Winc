@@ -598,7 +598,15 @@ impl TincApp {
     ) -> Self {
         let fonts = ViewFonts::of(&config);
         let metrics = TextMetrics::of(&font_system, &fonts);
-        let dark = config.theme.unwrap_or(ThemeChoice::Auto) != ThemeChoice::Light;
+        #[cfg(target_os = "macos")]
+        let system_dark = crate::macos::system_is_dark();
+        #[cfg(not(target_os = "macos"))]
+        let system_dark = true;
+        let dark = match config.theme.unwrap_or(ThemeChoice::Auto) {
+            ThemeChoice::Dark => true,
+            ThemeChoice::Light => false,
+            ThemeChoice::Auto => system_dark,
+        };
         let palette = palette_for(&config, &themes, dark);
         let window_frame = restore_state.as_ref().and_then(|s| s.window);
         let has_restore = restore_state.as_ref().is_some_and(|s| !s.tabs.is_empty());
@@ -628,7 +636,7 @@ impl TincApp {
             config,
             saved_config,
             themes,
-            system_dark: true,
+            system_dark,
             palette,
             fonts,
             metrics,
@@ -894,11 +902,21 @@ impl TincApp {
     /// 跟随系统深浅色切换主题。
     pub fn apply_system_theme(&mut self, theme: Theme) {
         self.system_dark = theme == Theme::Dark;
-        self.refresh_palette();
+        self.refresh_palette_with(false);
     }
 
     fn refresh_palette(&mut self) {
-        let dark = match self.config.theme.unwrap_or(ThemeChoice::Auto) {
+        self.refresh_palette_with(true);
+    }
+
+    fn refresh_palette_with(&mut self, query_system: bool) {
+        let choice = self.config.theme.unwrap_or(ThemeChoice::Auto);
+        #[cfg(target_os = "macos")]
+        if query_system && choice == ThemeChoice::Auto {
+            self.system_dark = crate::macos::system_is_dark();
+        }
+        let _ = query_system;
+        let dark = match choice {
             ThemeChoice::Dark => true,
             ThemeChoice::Light => false,
             ThemeChoice::Auto => self.system_dark,
@@ -909,12 +927,14 @@ impl TincApp {
             if let Some(renderer) = &mut self.renderer {
                 renderer.set_background(self.palette.editor_bg);
             }
-            self.apply_window_appearance();
             if let Some(client) = &self.client {
                 client.send(&ToHelper::Theme(pty_theme(&self.palette)));
             }
             self.request_redraw();
         }
+        // 即使色板碰巧未变（如系统本身为深色时从固定「深色」切回「跟随系统」），也要同步释放或锁定窗口外观。
+        self.apply_window_appearance();
+        self.place_traffic_lights();
     }
 
     /// 按当前配置重新加载字体系统（有渲染器时就地更新，共用字体的窗口同步生效）。
@@ -962,14 +982,16 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 应用当前窗口的透明度与 macOS 毛玻璃效果。
+    /// 应用当前窗口的透明度、外观模式与 macOS 毛玻璃效果。
     pub(crate) fn apply_window_appearance(&self) {
         #[cfg(target_os = "macos")]
         if let Some(window) = &self.window {
+            let follow_system = self.config.theme.unwrap_or(ThemeChoice::Auto) == ThemeChoice::Auto;
             crate::macos::apply_window_appearance(
                 window,
                 self.prefs.window_opacity,
                 self.prefs.window_vibrancy,
+                follow_system,
                 self.palette.dark,
             );
         }
@@ -979,6 +1001,7 @@ impl TincApp {
     pub(crate) fn adopt_prefs(&mut self, prefs: settings::TincPrefs) {
         self.prefs = prefs;
         self.apply_window_appearance();
+        self.place_traffic_lights();
         self.request_redraw();
     }
 

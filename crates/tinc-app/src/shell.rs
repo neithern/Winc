@@ -46,6 +46,9 @@ pub enum TincEvent {
     /// 全局热键或菜单触发显示/隐藏下拉终端。
     #[cfg(target_os = "macos")]
     ToggleQuickTerminal,
+    /// 外观切换后在下一轮事件循环重摆红绿灯（AppKit 可能在外观通知返回后重设标题栏高度）。
+    #[cfg(target_os = "macos")]
+    RepositionTrafficLights(u32),
 }
 
 struct WindowSlot {
@@ -360,6 +363,8 @@ impl TincShell {
                 slot.app.adopt_config(config.clone());
                 slot.app.adopt_prefs(prefs.clone());
             }
+            #[cfg(target_os = "macos")]
+            let _ = self.proxy.send_event(TincEvent::RepositionTrafficLights(slot.key));
         }
     }
 
@@ -943,6 +948,13 @@ impl ApplicationHandler<TincEvent> for TincShell {
             TincEvent::ToggleQuickTerminal => {
                 self.toggle_quick_terminal(event_loop);
             }
+            #[cfg(target_os = "macos")]
+            TincEvent::RepositionTrafficLights(key) => {
+                if let Some(slot) = self.windows.iter_mut().find(|s| s.key == key) {
+                    slot.app.place_traffic_lights();
+                    slot.app.request_redraw();
+                }
+            }
         }
         self.drop_closed(event_loop);
     }
@@ -975,6 +987,8 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             WindowEvent::ThemeChanged(theme) => {
                 app.apply_system_theme(theme);
+                #[cfg(target_os = "macos")]
+                let _ = self.proxy.send_event(TincEvent::RepositionTrafficLights(key));
             }
             WindowEvent::Focused(focused) => {
                 app.on_focus(focused);
