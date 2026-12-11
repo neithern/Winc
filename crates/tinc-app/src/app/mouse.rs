@@ -482,7 +482,10 @@ impl TincApp {
                     HeaderHit::ZoomPane => self.toggle_zoom_pane(),
                     HeaderHit::BroadcastInput => self.toggle_broadcast_input(),
                     HeaderHit::Find => {
-                        if self.find.is_some() {
+                        let on_active = self.find.as_ref().is_some_and(|f| {
+                            self.tabs.get(self.active).is_some_and(|t| t.id == f.tab)
+                        });
+                        if on_active {
                             self.close_find();
                         } else {
                             self.open_find();
