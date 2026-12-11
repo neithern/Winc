@@ -330,6 +330,10 @@ impl TincApp {
             }
             return;
         }
+        if self.agent_panel.open {
+            self.on_key_agent_panel(event, cmd);
+            return;
+        }
         if self.focus == Focus::Rename {
             self.on_key_rename(event, cmd);
             return;
@@ -433,6 +437,18 @@ impl TincApp {
                             }
                             'f' => {
                                 self.open_find();
+                                return;
+                            }
+                            'a' if m.shift_key() => {
+                                self.toggle_agent_panel();
+                                return;
+                            }
+                            'l' if m.shift_key() => {
+                                self.toggle_lock_active_pane();
+                                return;
+                            }
+                            'e' if m.shift_key() => {
+                                self.send_to_agent_auto();
                                 return;
                             }
                             'a' => {
@@ -709,7 +725,7 @@ impl TincApp {
                 self.preedit.clear();
                 self.preedit.push_str(text);
             }
-            Focus::Find | Focus::Rename | Focus::SettingsSearch => {
+            Focus::Find | Focus::Rename | Focus::SettingsSearch | Focus::AgentPanel => {
                 self.ime.field_preedit.clear();
                 self.ime.field_preedit.push_str(text);
             }
@@ -745,8 +761,13 @@ impl TincApp {
                     self.request_redraw();
                 }
             }
+            Focus::AgentPanel => {
+                self.agent_panel.reply.insert(text);
+                self.reset_blink();
+                self.request_redraw();
+            }
             Focus::Terminal => {
-                if !self.settings.open {
+                if !self.settings.open && !self.agent_panel.open {
                     self.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.selection = None;
@@ -756,6 +777,16 @@ impl TincApp {
             }
         }
     }
+}
+
+pub(super) fn handle_field_key_pub(
+    field: &mut TextField,
+    event: &KeyEvent,
+    m: ModifiersState,
+    cmd: bool,
+    clip: Option<&mut arboard::Clipboard>,
+) {
+    handle_field_key(field, event, m, cmd, clip);
 }
 
 fn handle_field_key(

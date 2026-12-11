@@ -44,6 +44,9 @@ impl TincApp {
             MenuCommand::ToggleZoomPane => self.toggle_zoom_pane(),
             MenuCommand::ToggleBroadcastInput => self.toggle_broadcast_input(),
             MenuCommand::ToggleQuickTerminal => {}
+            MenuCommand::ToggleAgentPanel => self.toggle_agent_panel(),
+            MenuCommand::ToggleLockPane => self.toggle_lock_active_pane(),
+            MenuCommand::SendToAgent => self.send_to_agent_auto(),
             MenuCommand::ClosePane => self.close_active_pane(),
             MenuCommand::CloseWindow => self.request_close_window(),
             MenuCommand::Copy => match self.focus {
@@ -66,6 +69,13 @@ impl TincApp {
                         && !find.field.selected_text().is_empty()
                     {
                         let _ = cb.set_text(find.field.selected_text().to_owned());
+                    }
+                }
+                Focus::AgentPanel => {
+                    if let Some(cb) = &mut self.clipboard
+                        && !self.agent_panel.reply.selected_text().is_empty()
+                    {
+                        let _ = cb.set_text(self.agent_panel.reply.selected_text().to_owned());
                     }
                 }
                 Focus::Terminal => self.copy_selection(),
@@ -101,6 +111,12 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
+                Focus::AgentPanel => {
+                    if let Some(text) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) {
+                        self.agent_panel.reply.insert(&text);
+                        self.request_redraw();
+                    }
+                }
                 Focus::Terminal => self.paste_clipboard(),
             },
             MenuCommand::SelectAll => match self.focus {
@@ -119,6 +135,10 @@ impl TincApp {
                         find.field.select_all();
                         self.request_redraw();
                     }
+                }
+                Focus::AgentPanel => {
+                    self.agent_panel.reply.select_all();
+                    self.request_redraw();
                 }
                 Focus::Terminal => {
                     self.rect_select = None;
@@ -157,6 +177,7 @@ impl TincApp {
             MenuCommand::CopyCommand(id) => self.copy_block_command(id),
             MenuCommand::CopyOutput(id) => self.copy_block_output(id),
             MenuCommand::RerunCommand(id) => self.rerun_block_command(id),
+            MenuCommand::SendBlockToAgent(id) => self.send_block_to_agent(id),
             MenuCommand::UiFontDefault => self.apply_ui_font(None),
             MenuCommand::UiFont(i) => {
                 if let Some(family) = cpui_render::installed_fonts().get(i) {
@@ -482,6 +503,13 @@ impl TincApp {
                 enabled: true,
             }),
         ];
+        if has_selection {
+            items.push(Some(ContextItem {
+                title: Cow::Borrowed("发送选区给 Agent"),
+                command: MenuCommand::SendToAgent,
+                enabled: true,
+            }));
+        }
         if let Some((block_id, has_cmd, has_out)) = block_info {
             items.push(None);
             items.push(Some(ContextItem {
@@ -498,6 +526,11 @@ impl TincApp {
                 title: Cow::Borrowed("重新运行"),
                 command: MenuCommand::RerunCommand(block_id),
                 enabled: has_cmd,
+            }));
+            items.push(Some(ContextItem {
+                title: Cow::Borrowed("发送命令与输出给 Agent"),
+                command: MenuCommand::SendBlockToAgent(block_id),
+                enabled: has_cmd || has_out,
             }));
         }
         let pane_count = self.tabs.get(self.active).map_or(0, |t| t.pane_count());
@@ -530,6 +563,16 @@ impl TincApp {
                 enabled: true,
             }));
         }
+        let locked = self.active_pane_locked();
+        items.push(Some(ContextItem {
+            title: Cow::Borrowed(if locked {
+                "解锁窗格（允许外部写入）"
+            } else {
+                "锁定窗格（拒绝外部写入）"
+            }),
+            command: MenuCommand::ToggleLockPane,
+            enabled: true,
+        }));
         items.extend([
             Some(ContextItem {
                 title: Cow::Borrowed("查找…"),
