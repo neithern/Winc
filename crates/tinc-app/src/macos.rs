@@ -7,12 +7,13 @@
 use std::ffi::{CStr, CString, OsStr, c_char};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::ffi::c_void;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{Encode, class, ffi, msg_send, sel};
-use objc2_core_foundation::{CGPoint, CGRect};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -612,6 +613,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::SplitDown => ("d", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::ToggleZoomPane => ("\r", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::ToggleBroadcastInput => ("i", MOD_COMMAND | MOD_OPTION),
+        MenuCommand::ToggleQuickTerminal => ("", 0),
         MenuCommand::ClosePane | MenuCommand::CloseTab(_) => ("w", MOD_COMMAND),
         MenuCommand::CloseWindow => ("w", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Copy => ("c", MOD_COMMAND),
@@ -792,6 +794,14 @@ unsafe fn build_main_menu() {
                 MenuCommand::ToggleZoomPane,
                 "\r",
                 MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                "显示 / 隐藏下拉终端",
+                MenuCommand::ToggleQuickTerminal,
+                "",
+                0,
                 delegate,
             );
             add_cmd_item(
@@ -1284,6 +1294,384 @@ pub fn hook_text_input(
         window,
         crate::winc::WindowProxy::new(move |crate::app::UserEvent::NativeText(text)| on_text(text)),
     );
+}
+
+/// 应用窗口背景不透明度（40%–100%）与 macOS 毛玻璃（`NSVisualEffectView`）。
+pub fn apply_window_appearance(window: &Window, opacity_pct: u8, vibrancy: bool, dark: bool) {
+    let (Some(ns_win), Some(content_view)) = (ns_window(window), ns_view(window)) else {
+        return;
+    };
+    let effective_alpha = if vibrancy && opacity_pct >= 100 {
+        0.85_f32
+    } else {
+        f32::from(opacity_pct.clamp(40, 100)) / 100.0
+    };
+    let transparent = effective_alpha < 0.999 || vibrancy;
+
+    // SAFETY: 主线程调用 AppKit / QuartzCore 标准选择器，所有对象指针均判空后使用。
+    unsafe {
+        if vibrancy {
+            let name = if dark {
+                c"NSAppearanceNameDarkAqua"
+            } else {
+                c"NSAppearanceNameAqua"
+            };
+            let ns_name: Option<Retained<AnyObject>> =
+                msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+            if let Some(ns_name) = ns_name {
+                let appearance: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSAppearance), appearanceNamed: &*ns_name];
+                if let Some(appearance) = appearance {
+                    let _: () = msg_send![ns_win, setAppearance: &*appearance];
+                }
+            }
+        } else {
+            let nil: *const AnyObject = std::ptr::null();
+            let _: () = msg_send![ns_win, setAppearance: nil];
+        }
+
+        let _: () = msg_send![ns_win, setOpaque: Bool::new(!transparent)];
+        let bg: Option<Retained<AnyObject>> = if transparent {
+            msg_send![class!(NSColor), clearColor]
+        } else {
+            msg_send![class!(NSColor), windowBackgroundColor]
+        };
+        if let Some(bg) = bg {
+            let _: () = msg_send![ns_win, setBackgroundColor: &*bg];
+        }
+
+        // 在 contentView 的父视图（NSThemeFrame）内放置一个位于 contentView 下方的毛玻璃视图。
+        let superview: Option<Retained<AnyObject>> = msg_send![content_view, superview];
+        if let Some(superview) = superview {
+            let tag_str: Option<Retained<AnyObject>> =
+                msg_send![class!(NSString), stringWithUTF8String: c"tinc.vibrancy".as_ptr()];
+            let existing = find_vibrancy_view(&superview, tag_str.as_deref());
+            if vibrancy {
+                let effect_view = match existing {
+                    Some(v) => v,
+                    None => {
+                        let frame: CGRect = msg_send![content_view, frame];
+                        let alloc: *mut AnyObject = msg_send![class!(NSVisualEffectView), alloc];
+                        let raw: *mut AnyObject = msg_send![alloc, initWithFrame: frame];
+                        let init = Retained::from_raw(raw);
+                        if let Some(v) = init {
+                            if let Some(tag) = &tag_str {
+                                let _: () = msg_send![&*v, setIdentifier: &**tag];
+                            }
+                            // NSViewWidthSizable (2) | NSViewHeightSizable (16)
+                            let _: () = msg_send![&*v, setAutoresizingMask: 18usize];
+                            // NSWindowBelow = -1
+                            let _: () = msg_send![
+                                &*superview,
+                                addSubview: &*v,
+                                positioned: -1isize,
+                                relativeTo: content_view
+                            ];
+                            v
+                        } else {
+                            return;
+                        }
+                    }
+                };
+                // blendingMode: BehindWindow (0), material: HUDWindow (13), state: Active (1)
+                let _: () = msg_send![&*effect_view, setBlendingMode: 0isize];
+                let _: () = msg_send![&*effect_view, setMaterial: 13isize];
+                let _: () = msg_send![&*effect_view, setState: 1isize];
+                let _: () = msg_send![&*effect_view, setHidden: Bool::NO];
+            } else if let Some(v) = existing {
+                let _: () = msg_send![&*v, setHidden: Bool::YES];
+            }
+        }
+
+        // 调整 contentView 及其渲染子图层的透明度与不透明标志（关闭隐式动画避免闪烁）。
+        let _: () = msg_send![class!(CATransaction), begin];
+        let _: () = msg_send![class!(CATransaction), setDisableActions: Bool::YES];
+        let root_layer: Option<Retained<AnyObject>> = msg_send![content_view, layer];
+        if let Some(root_layer) = root_layer {
+            let is_opaque = effective_alpha >= 0.999;
+            let _: () = msg_send![&*root_layer, setOpaque: Bool::new(is_opaque)];
+            let sublayers: Option<Retained<AnyObject>> = msg_send![&*root_layer, sublayers];
+            if let Some(sublayers) = sublayers {
+                let count: usize = msg_send![&*sublayers, count];
+                for i in 0..count {
+                    let sub: Option<Retained<AnyObject>> =
+                        msg_send![&*sublayers, objectAtIndex: i];
+                    if let Some(sub) = sub {
+                        let _: () = msg_send![&*sub, setOpaque: Bool::new(is_opaque)];
+                        let _: () = msg_send![&*sub, setOpacity: effective_alpha];
+                    }
+                }
+            }
+        }
+        let _: () = msg_send![class!(CATransaction), commit];
+    }
+}
+
+unsafe fn find_vibrancy_view(
+    superview: &AnyObject,
+    tag: Option<&AnyObject>,
+) -> Option<Retained<AnyObject>> {
+    let tag = tag?;
+    let subviews: Option<Retained<AnyObject>> = msg_send![superview, subviews];
+    let subviews = subviews?;
+    let count: usize = msg_send![&*subviews, count];
+    for i in 0..count {
+        let sub: Option<Retained<AnyObject>> = msg_send![&*subviews, objectAtIndex: i];
+        if let Some(sub) = sub {
+            let id: Option<Retained<AnyObject>> = msg_send![&*sub, identifier];
+            if let Some(id) = id {
+                let eq: Bool = msg_send![&*id, isEqualToString: tag];
+                if eq.as_bool() {
+                    return Some(sub);
+                }
+            }
+        }
+    }
+    None
+}
+
+// --- 全局下拉终端（Quick Terminal）：Carbon 全局热键 + 浮动窗口定位 ---
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EventTypeSpec {
+    event_class: u32,
+    event_kind: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct EventHotKeyID {
+    signature: u32,
+    id: u32,
+}
+
+type EventHandlerUPP =
+    extern "C" fn(next_handler: *mut c_void, event: *mut c_void, user_data: *mut c_void) -> i32;
+
+#[link(name = "Carbon", kind = "framework")]
+unsafe extern "C" {
+    fn GetApplicationEventTarget() -> *mut c_void;
+    fn InstallEventHandler(
+        in_target: *mut c_void,
+        in_handler: EventHandlerUPP,
+        in_num_types: u32,
+        in_list: *const EventTypeSpec,
+        in_user_data: *mut c_void,
+        out_ref: *mut *mut c_void,
+    ) -> i32;
+    fn RegisterEventHotKey(
+        in_hot_key_code: u32,
+        in_hot_key_modifiers: u32,
+        in_hot_key_id: EventHotKeyID,
+        in_target: *mut c_void,
+        in_options: u32,
+        out_ref: *mut *mut c_void,
+    ) -> i32;
+    fn UnregisterEventHotKey(in_hot_key: *mut c_void) -> i32;
+}
+
+static QUICK_HOTKEY_HANDLER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+static QUICK_HOTKEY_REF: Mutex<usize> = Mutex::new(0);
+static QUICK_EVENT_INSTALLED: OnceLock<()> = OnceLock::new();
+
+extern "C" fn quick_hotkey_callback(
+    _next_handler: *mut c_void,
+    _event: *mut c_void,
+    _user_data: *mut c_void,
+) -> i32 {
+    if let Some(handler) = QUICK_HOTKEY_HANDLER.get() {
+        handler();
+    }
+    0
+}
+
+fn carbon_hotkey_params(hotkey: crate::app::settings::QuickTerminalHotkey) -> Option<(u32, u32)> {
+    use crate::app::settings::QuickTerminalHotkey as Q;
+    const KVK_ANSI_GRAVE: u32 = 50;
+    const KVK_SPACE: u32 = 49;
+    const CONTROL_KEY: u32 = 1 << 12;
+    const OPTION_KEY: u32 = 1 << 11;
+    match hotkey {
+        Q::Off => None,
+        Q::CtrlGrave => Some((KVK_ANSI_GRAVE, CONTROL_KEY)),
+        Q::OptionSpace => Some((KVK_SPACE, OPTION_KEY)),
+        Q::CtrlSpace => Some((KVK_SPACE, CONTROL_KEY)),
+    }
+}
+
+/// 注册全局下拉终端热键（基于 Carbon `RegisterEventHotKey`，无需辅助功能权限）。
+pub(crate) fn install_quick_hotkey(
+    hotkey: crate::app::settings::QuickTerminalHotkey,
+    on_trigger: impl Fn() + Send + Sync + 'static,
+) {
+    let _ = QUICK_HOTKEY_HANDLER.set(Box::new(on_trigger));
+    QUICK_EVENT_INSTALLED.get_or_init(|| {
+        let spec = EventTypeSpec {
+            event_class: 0x6B65_7962,
+            event_kind: 5,
+        };
+        // SAFETY: 向当前应用事件目标安装静态 C 回调，参数均有效。
+        unsafe {
+            let target = GetApplicationEventTarget();
+            let _ = InstallEventHandler(
+                target,
+                quick_hotkey_callback,
+                1,
+                &spec,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+        }
+    });
+    update_quick_hotkey(hotkey);
+}
+
+/// 动态更新全局下拉终端热键（可随时切换或关闭）。
+pub(crate) fn update_quick_hotkey(hotkey: crate::app::settings::QuickTerminalHotkey) {
+    let Ok(mut slot) = QUICK_HOTKEY_REF.lock() else {
+        return;
+    };
+    if *slot != 0 {
+        // SAFETY: `*slot` 来自先前 `RegisterEventHotKey` 返回的有效句柄。
+        unsafe {
+            let _ = UnregisterEventHotKey(*slot as *mut c_void);
+        }
+        *slot = 0;
+    }
+    if let Some((key_code, modifiers)) = carbon_hotkey_params(hotkey) {
+        let id = EventHotKeyID {
+            signature: 0x5449_4E43,
+            id: 1,
+        };
+        let mut out_ref: *mut c_void = std::ptr::null_mut();
+        // SAFETY: 在主线程或应用上下文注册 Carbon 全局热键，返回值写入 `out_ref`。
+        let status = unsafe {
+            let target = GetApplicationEventTarget();
+            RegisterEventHotKey(key_code, modifiers, id, target, 0, &mut out_ref)
+        };
+        if status == 0 && !out_ref.is_null() {
+            *slot = out_ref as usize;
+        }
+    }
+}
+
+/// 将窗口配置为跨桌面、可覆盖全屏应用的浮动下拉终端窗口。
+pub fn configure_quick_window(window: &Window) {
+    let Some(ns_win) = ns_window(window) else {
+        return;
+    };
+    // SAFETY: 主线程配置 NSWindow 层级与集合行为。
+    unsafe {
+        // NSFloatingWindowLevel = 3
+        let _: () = msg_send![ns_win, setLevel: 3isize];
+        // NSWindowCollectionBehaviorCanJoinAllSpaces (1<<0) | FullScreenAuxiliary (1<<8)
+        let behavior: usize = (1 << 0) | (1 << 8);
+        let _: () = msg_send![ns_win, setCollectionBehavior: behavior];
+    }
+}
+
+/// 将下拉终端定位到当前鼠标所在屏幕的顶部区域并激活置前。
+pub fn show_quick_window(window: &Window, height_pct: u8) {
+    let Some(ns_win) = ns_window(window) else {
+        return;
+    };
+    let pct = f64::from(height_pct.clamp(30, 80)) / 100.0;
+    // SAFETY: 主线程查询当前屏幕可见区域并更新 NSWindow frame 与焦点。
+    unsafe {
+        let mouse: CGPoint = msg_send![class!(NSEvent), mouseLocation];
+        let screens: Option<Retained<AnyObject>> = msg_send![class!(NSScreen), screens];
+        let mut target_screen: Option<Retained<AnyObject>> = None;
+        if let Some(screens) = screens {
+            let count: usize = msg_send![&*screens, count];
+            for i in 0..count {
+                let scr: Option<Retained<AnyObject>> = msg_send![&*screens, objectAtIndex: i];
+                if let Some(scr) = scr {
+                    let frame: CGRect = msg_send![&*scr, frame];
+                    if mouse.x >= frame.origin.x
+                        && mouse.x <= frame.origin.x + frame.size.width
+                        && mouse.y >= frame.origin.y
+                        && mouse.y <= frame.origin.y + frame.size.height
+                    {
+                        target_screen = Some(scr);
+                        break;
+                    }
+                }
+            }
+        }
+        if target_screen.is_none() {
+            target_screen = msg_send![class!(NSScreen), mainScreen];
+        }
+        if let Some(scr) = target_screen {
+            let vf: CGRect = msg_send![&*scr, visibleFrame];
+            let h = (vf.size.height * pct)
+                .max(crate::app::state::MIN_HEIGHT)
+                .min(vf.size.height);
+            let rect = CGRect::new(
+                CGPoint::new(vf.origin.x, vf.origin.y + vf.size.height - h),
+                CGSize::new(vf.size.width, h),
+            );
+            let _: () = msg_send![ns_win, setFrame: rect, display: Bool::YES, animate: Bool::NO];
+        }
+        let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
+        if let Some(app) = app {
+            let _: () = msg_send![&*app, activateIgnoringOtherApps: Bool::YES];
+        }
+        let nil: *const AnyObject = std::ptr::null();
+        let _: () = msg_send![ns_win, makeKeyAndOrderFront: nil];
+    }
+}
+
+/// 隐藏下拉终端窗口；若没有其他可见普通窗口且 `hide_app` 为真，则顺带隐藏应用把焦点交回前一个应用。
+pub fn hide_quick_window(window: &Window, hide_app: bool) {
+    let Some(ns_win) = ns_window(window) else {
+        return;
+    };
+    // SAFETY: 主线程调用 orderOut / hide。
+    unsafe {
+        let nil: *const AnyObject = std::ptr::null();
+        let _: () = msg_send![ns_win, orderOut: nil];
+        if hide_app {
+            let app: Option<Retained<AnyObject>> =
+                msg_send![class!(NSApplication), sharedApplication];
+            if let Some(app) = app {
+                let _: () = msg_send![&*app, hide: nil];
+            }
+        }
+    }
+}
+
+/// 判断窗口当前是否可见且处于前台激活状态。
+pub fn is_window_visible_and_active(window: &Window) -> bool {
+    let Some(ns_win) = ns_window(window) else {
+        return false;
+    };
+    // SAFETY: 主线程查询 NSWindow 与 NSApplication 状态。
+    unsafe {
+        let visible: Bool = msg_send![ns_win, isVisible];
+        if !visible.as_bool() {
+            return false;
+        }
+        let key: Bool = msg_send![ns_win, isKeyWindow];
+        let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
+        let active = app.is_some_and(|a| {
+            let active: Bool = msg_send![&*a, isActive];
+            active.as_bool()
+        });
+        key.as_bool() && active
+    }
+}
+
+/// 判断窗口当前是否可见。
+pub fn is_window_visible(window: &Window) -> bool {
+    let Some(ns_win) = ns_window(window) else {
+        return false;
+    };
+    // SAFETY: 主线程查询 NSWindow 可见状态。
+    unsafe {
+        let visible: Bool = msg_send![ns_win, isVisible];
+        visible.as_bool()
+    }
 }
 
 

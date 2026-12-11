@@ -113,15 +113,21 @@ impl Page {
         use SettingKey as K;
         let group = |title: &'static str, items: Vec<SettingKey>| SettingSection { title, items };
         match self {
-            Page::Appearance => vec![
-                group("界面", vec![K::ThemeMode, K::Zoom]),
-                group("界面字体", vec![K::UiFont, K::UiSize, K::UiFontWeight]),
-                group("终端字体", vec![K::TermFont, K::TermSize, K::TermFontWeight]),
-                group(
-                    t!("settings-group-cursor"),
-                    vec![K::CursorStyle, K::CursorBlinking],
-                ),
-            ],
+            Page::Appearance => {
+                let mut ui_items = vec![K::ThemeMode, K::Zoom, K::WindowOpacity];
+                if cfg!(target_os = "macos") {
+                    ui_items.push(K::WindowVibrancy);
+                }
+                vec![
+                    group("界面", ui_items),
+                    group("界面字体", vec![K::UiFont, K::UiSize, K::UiFontWeight]),
+                    group("终端字体", vec![K::TermFont, K::TermSize, K::TermFontWeight]),
+                    group(
+                        t!("settings-group-cursor"),
+                        vec![K::CursorStyle, K::CursorBlinking],
+                    ),
+                ]
+            }
             Page::Terminal => {
                 let mut behavior = vec![
                     K::RightClick,
@@ -132,14 +138,25 @@ impl Page {
                 if cfg!(target_os = "macos") {
                     behavior.insert(0, K::OptionAsMeta);
                 }
-                vec![
+                let mut groups = vec![
                     group(
                         t!("settings-group-shell"),
                         vec![K::DefaultShell, K::StartFolder],
                     ),
                     group("显示与缓冲", vec![K::Scrollback, K::Contrast, K::BoldBright]),
                     group(t!("settings-group-behavior"), behavior),
-                ]
+                ];
+                if cfg!(target_os = "macos") {
+                    groups.push(group(
+                        "下拉终端",
+                        vec![
+                            K::QuickTerminalHotkey,
+                            K::QuickTerminalHeight,
+                            K::QuickTerminalHideOnBlur,
+                        ],
+                    ));
+                }
+                groups
             }
             Page::Integration => vec![
                 group("Shell", vec![K::Prompt, K::ShellIntegration]),
@@ -223,12 +240,24 @@ pub(crate) enum SettingKey {
     TerminalBackend,
     /// 是否将 herdr-core 终端同步显示在 Herdr App 中。
     HcShowInHerdr,
+    /// 窗口背景不透明度（40%–100%）。
+    WindowOpacity,
+    /// macOS 毛玻璃背景（Vibrancy）。
+    WindowVibrancy,
+    /// 全局下拉终端热键。
+    QuickTerminalHotkey,
+    /// 下拉终端占屏幕高度比例（30%–80%）。
+    QuickTerminalHeight,
+    /// 下拉终端失焦时自动隐藏。
+    QuickTerminalHideOnBlur,
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 24] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 29] = [
     SettingKey::ThemeMode,
     SettingKey::Zoom,
+    SettingKey::WindowOpacity,
+    SettingKey::WindowVibrancy,
     SettingKey::UiFont,
     SettingKey::UiSize,
     SettingKey::UiFontWeight,
@@ -251,6 +280,9 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 24] = [
     SettingKey::CopyOnSelect,
     SettingKey::ClickToMoveCursor,
     SettingKey::ConfirmClose,
+    SettingKey::QuickTerminalHotkey,
+    SettingKey::QuickTerminalHeight,
+    SettingKey::QuickTerminalHideOnBlur,
 ];
 
 impl SettingKey {
@@ -401,6 +433,36 @@ impl SettingKey {
                 Some("为新建的 herdr-core 终端添加空间标签以同步到 Herdr"),
                 "herdr space app sync 同步 显示 集成",
             ),
+            SettingKey::WindowOpacity => (
+                Page::Appearance,
+                "背景不透明度",
+                Some("调节窗口整体不透明度，配合毛玻璃使用效果更佳"),
+                "opacity transparent alpha 透明 不透明度 背景 窗口",
+            ),
+            SettingKey::WindowVibrancy => (
+                Page::Appearance,
+                "毛玻璃背景",
+                Some("启用 macOS 系统毛玻璃模糊（不透明度为 100% 时自动按 85% 透出）"),
+                "vibrancy blur glass frosted 毛玻璃 模糊 透明 背景 macos",
+            ),
+            SettingKey::QuickTerminalHotkey => (
+                Page::Terminal,
+                "全局下拉终端热键",
+                Some("在任意应用中按下全局热键从屏幕顶部快速呼出或隐藏下拉终端"),
+                "quick terminal quake dropdown hotkey 下拉 终端 全局 热键 快捷键",
+            ),
+            SettingKey::QuickTerminalHeight => (
+                Page::Terminal,
+                "下拉终端高度",
+                Some("下拉终端展开时占当前屏幕可用高度的百分比"),
+                "quick terminal height size 下拉 终端 高度 比例",
+            ),
+            SettingKey::QuickTerminalHideOnBlur => (
+                Page::Terminal,
+                "失焦自动隐藏",
+                Some("切换到其他应用或窗口时自动收起下拉终端并保持会话运行"),
+                "quick terminal blur hide focus 下拉 终端 失焦 自动 隐藏",
+            ),
         };
         SettingSpec {
             page,
@@ -470,6 +532,16 @@ pub(crate) enum Hit {
     TerminalBackend(TerminalBackend),
     /// 切换是否在 Herdr App 中显示。
     HcShowInHerdr,
+    /// 调节窗口背景不透明度 `-` / `+`。
+    WindowOpacity(bool),
+    /// 切换 macOS 毛玻璃背景。
+    WindowVibrancy,
+    /// 选择全局下拉终端热键。
+    QuickTerminalHotkey(QuickTerminalHotkey),
+    /// 调节下拉终端高度 `-` / `+`。
+    QuickTerminalHeight(bool),
+    /// 切换下拉终端失焦自动隐藏。
+    QuickTerminalHideOnBlur,
     /// 将某项设置恢复默认。
     Reset(SettingKey),
     /// 切换是否将 Tinc 设为 macOS 默认终端。
@@ -664,17 +736,76 @@ impl SettingsUi {
     }
 }
 
-/// Tinc 独立交互偏好（持久化在 `prefs.json`，不侵入 `winc-config`）。
+/// 全局下拉终端热键选项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuickTerminalHotkey {
+    /// 关闭全局热键。
+    Off,
+    /// `⌃\``（Control + 反引号）。
+    CtrlGrave,
+    /// `⌥Space`（Option + 空格）。
+    OptionSpace,
+    /// `⌃Space`（Control + 空格）。
+    CtrlSpace,
+}
+
+impl QuickTerminalHotkey {
+    /// 序列化键值。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::CtrlGrave => "ctrl_grave",
+            Self::OptionSpace => "option_space",
+            Self::CtrlSpace => "ctrl_space",
+        }
+    }
+
+    /// 从字符串反序列化。
+    pub(crate) fn parse(s: &str) -> Self {
+        match s {
+            "off" => Self::Off,
+            "option_space" => Self::OptionSpace,
+            "ctrl_space" => Self::CtrlSpace,
+            _ => Self::CtrlGrave,
+        }
+    }
+
+    /// 平台默认热键。
+    pub(crate) fn platform_default() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::CtrlGrave
+        } else {
+            Self::Off
+        }
+    }
+}
+
+/// Tinc 独立交互与窗口偏好（持久化在 `prefs.json`，不侵入 `winc-config`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TincPrefs {
     /// 是否允许在普通 Shell 命令行内直接左键单击移动光标（默认开启）。
     pub click_to_move_cursor: bool,
+    /// 窗口背景不透明度（百分比 `40..=100`，默认 `100`）。
+    pub window_opacity: u8,
+    /// 是否启用 macOS 毛玻璃背景（默认关闭）。
+    pub window_vibrancy: bool,
+    /// 全局下拉终端热键（macOS 默认 `⌃\``）。
+    pub quick_terminal_hotkey: QuickTerminalHotkey,
+    /// 下拉终端占屏幕高度百分比（`30..=80`，默认 `45`）。
+    pub quick_terminal_height: u8,
+    /// 下拉终端失焦时自动隐藏（默认开启）。
+    pub quick_terminal_hide_on_blur: bool,
 }
 
 impl Default for TincPrefs {
     fn default() -> Self {
         Self {
             click_to_move_cursor: true,
+            window_opacity: 100,
+            window_vibrancy: false,
+            quick_terminal_hotkey: QuickTerminalHotkey::platform_default(),
+            quick_terminal_height: 45,
+            quick_terminal_hide_on_blur: true,
         }
     }
 }
@@ -698,8 +829,34 @@ impl TincPrefs {
             .get("clickToMoveCursor")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(true);
+        let window_opacity = obj
+            .get("windowOpacity")
+            .and_then(winc_config::Json::as_number)
+            .map_or(100, |v| (v.round() as i64).clamp(40, 100) as u8);
+        let window_vibrancy = obj
+            .get("windowVibrancy")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(false);
+        let quick_terminal_hotkey = obj
+            .get("quickTerminalHotkey")
+            .and_then(winc_config::Json::as_str)
+            .map(QuickTerminalHotkey::parse)
+            .unwrap_or_else(QuickTerminalHotkey::platform_default);
+        let quick_terminal_height = obj
+            .get("quickTerminalHeight")
+            .and_then(winc_config::Json::as_number)
+            .map_or(45, |v| (v.round() as i64).clamp(30, 80) as u8);
+        let quick_terminal_hide_on_blur = obj
+            .get("quickTerminalHideOnBlur")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(true);
         Self {
             click_to_move_cursor,
+            window_opacity,
+            window_vibrancy,
+            quick_terminal_hotkey,
+            quick_terminal_height,
+            quick_terminal_hide_on_blur,
         }
     }
 
@@ -712,8 +869,13 @@ impl TincPrefs {
             let _ = std::fs::create_dir_all(parent);
         }
         let out = format!(
-            "{{\n  \"clickToMoveCursor\": {}\n}}\n",
-            self.click_to_move_cursor
+            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {}\n}}\n",
+            self.click_to_move_cursor,
+            self.window_opacity,
+            self.window_vibrancy,
+            self.quick_terminal_hotkey.as_str(),
+            self.quick_terminal_height,
+            self.quick_terminal_hide_on_blur,
         );
         let _ = crate::paths::write_atomic(&path, &out, false);
     }
@@ -773,6 +935,13 @@ pub(crate) fn is_changed(
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
         SettingKey::HcShowInHerdr => !hc.show_in_herdr,
+        SettingKey::WindowOpacity => prefs.window_opacity != 100,
+        SettingKey::WindowVibrancy => prefs.window_vibrancy,
+        SettingKey::QuickTerminalHotkey => {
+            prefs.quick_terminal_hotkey != QuickTerminalHotkey::platform_default()
+        }
+        SettingKey::QuickTerminalHeight => prefs.quick_terminal_height != 45,
+        SettingKey::QuickTerminalHideOnBlur => !prefs.quick_terminal_hide_on_blur,
     }
 }
 
@@ -965,6 +1134,36 @@ pub(crate) fn apply_hit(
             hc.show_in_herdr = !hc.show_in_herdr;
             HitEffect::HcConfigChanged
         }
+        Hit::WindowOpacity(inc) => {
+            let cur = prefs.window_opacity;
+            prefs.window_opacity = if inc {
+                cur.saturating_add(5).min(100)
+            } else {
+                cur.saturating_sub(5).max(40)
+            };
+            HitEffect::PrefsChanged
+        }
+        Hit::WindowVibrancy => {
+            prefs.window_vibrancy = !prefs.window_vibrancy;
+            HitEffect::PrefsChanged
+        }
+        Hit::QuickTerminalHotkey(choice) => {
+            prefs.quick_terminal_hotkey = choice;
+            HitEffect::PrefsChanged
+        }
+        Hit::QuickTerminalHeight(inc) => {
+            let cur = prefs.quick_terminal_height;
+            prefs.quick_terminal_height = if inc {
+                cur.saturating_add(5).min(80)
+            } else {
+                cur.saturating_sub(5).max(30)
+            };
+            HitEffect::PrefsChanged
+        }
+        Hit::QuickTerminalHideOnBlur => {
+            prefs.quick_terminal_hide_on_blur = !prefs.quick_terminal_hide_on_blur;
+            HitEffect::PrefsChanged
+        }
         Hit::Reset(key) => {
             match key {
                 SettingKey::ThemeMode => config.theme = None,
@@ -1000,6 +1199,26 @@ pub(crate) fn apply_hit(
                 SettingKey::HcShowInHerdr => {
                     hc.show_in_herdr = true;
                     return HitEffect::HcConfigChanged;
+                }
+                SettingKey::WindowOpacity => {
+                    prefs.window_opacity = 100;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::WindowVibrancy => {
+                    prefs.window_vibrancy = false;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalHotkey => {
+                    prefs.quick_terminal_hotkey = QuickTerminalHotkey::platform_default();
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalHeight => {
+                    prefs.quick_terminal_height = 45;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalHideOnBlur => {
+                    prefs.quick_terminal_hide_on_blur = true;
+                    return HitEffect::PrefsChanged;
                 }
             }
             HitEffect::ConfigChanged
