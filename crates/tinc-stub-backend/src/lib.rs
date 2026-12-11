@@ -73,6 +73,11 @@ pub mod fs {
         path.is_dir()
     }
 
+    /// 路径是否为普通文件。
+    pub fn is_file(path: &Path) -> bool {
+        path.is_file()
+    }
+
     /// 路径是否存在。
     pub fn exists(path: &Path) -> bool {
         path.exists()
@@ -85,6 +90,15 @@ pub mod fs {
     /// 文件无法读取时返回底层 IO 错误。
     pub fn read(path: &Path) -> io::Result<Vec<u8>> {
         std::fs::read(path)
+    }
+
+    /// 以 UTF-8 文本形式读取文件内容。
+    ///
+    /// # Errors
+    ///
+    /// 文件无法读取或内容不是有效 UTF-8 时返回底层 IO 错误。
+    pub fn read_to_string(path: &Path) -> io::Result<String> {
+        std::fs::read_to_string(path)
     }
 }
 
