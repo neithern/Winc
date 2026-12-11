@@ -296,7 +296,7 @@ impl TincApp {
         match targets.as_slice() {
             [] => {
                 self.error = Some(
-                    "未检测到其他运行中的 Agent 窗格：请先在另一标签或分屏启动 Claude / Gemini / Codex 等 CLI Agent"
+                    "未检测到其他运行中的 Agent 窗格：请先在另一标签或分屏启动 Claude / Antigravity / Codex 等 CLI Agent"
                         .to_owned(),
                 );
                 self.request_redraw();
