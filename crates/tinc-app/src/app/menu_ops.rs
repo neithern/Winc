@@ -46,6 +46,7 @@ impl TincApp {
             MenuCommand::SplitDown => self.split_active_tab_down(),
             MenuCommand::ToggleZoomPane => self.toggle_zoom_pane(),
             MenuCommand::ToggleBroadcastInput => self.toggle_broadcast_input(),
+            MenuCommand::ToggleQuickTerminal => {}
             MenuCommand::ClosePane => self.close_active_pane(),
             MenuCommand::CloseWindow => self.request_close_window(),
             MenuCommand::Copy => match self.focus {
