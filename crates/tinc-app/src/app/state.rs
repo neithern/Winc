@@ -37,6 +37,8 @@ pub(crate) struct SavedTab {
     pub panes: Vec<SavedPane>,
     /// 前台窗格位置。
     pub pane_at: usize,
+    /// 嵌套分屏布局树（旧版状态文件无此字段，按水平分屏兼容恢复）。
+    pub layout: Option<crate::app::layout::SavedLayout>,
 }
 
 /// Tinc 独立会话状态。
@@ -123,11 +125,15 @@ impl TincState {
                         });
                     }
                 }
+                let layout = tab_obj
+                    .get("layout")
+                    .and_then(crate::app::layout::SavedLayout::from_json);
                 if !panes.is_empty() {
                     tabs.push(SavedTab {
                         name,
                         pane_at: pane_at.min(panes.len().saturating_sub(1)),
                         panes,
+                        layout,
                     });
                 }
             }
@@ -166,6 +172,9 @@ impl TincState {
             out.push_str("    {\n");
             out.push_str(&format!("      \"name\": {},\n", json_string(&tab.name)));
             out.push_str(&format!("      \"paneAt\": {},\n", tab.pane_at));
+            if let Some(layout) = &tab.layout {
+                out.push_str(&format!("      \"layout\": {},\n", layout.to_json()));
+            }
             out.push_str("      \"panes\": [\n");
             for (pi, pane) in tab.panes.iter().enumerate() {
                 let comma = if pi + 1 < tab.panes.len() { "," } else { "" };
