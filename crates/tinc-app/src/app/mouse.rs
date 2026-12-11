@@ -22,6 +22,7 @@ impl TincApp {
             HeaderHit::LockPane => ("点击解锁窗格（允许外部写入）", Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" })),
             HeaderHit::Find => ("查找", Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
             HeaderHit::Close(_) => ("关闭标签", Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
+            HeaderHit::Unpin(_) => ("取消固定", None),
             HeaderHit::FindPrev => ("上一处", Some("⇧↩")),
             HeaderHit::FindNext => ("下一处", Some("↩")),
             HeaderHit::FindClose => ("关闭", Some("Esc")),
@@ -219,6 +220,7 @@ impl TincApp {
                 }
                 if active {
                     if index > 0
+                        && self.is_tab_pinned(index) == self.is_tab_pinned(index - 1)
                         && let Some(prev) = self.tab_rects.get(index - 1)
                         && x < prev.x + prev.w * 0.5
                     {
@@ -230,6 +232,7 @@ impl TincApp {
                         self.active = index;
                         self.mark_state_dirty();
                     } else if index + 1 < self.tabs.len()
+                        && self.is_tab_pinned(index) == self.is_tab_pinned(index + 1)
                         && let Some(next) = self.tab_rects.get(index + 1)
                         && x > next.x + next.w * 0.5
                     {
@@ -348,6 +351,7 @@ impl TincApp {
     fn execute_header_hit(&mut self, hit: HeaderHit) {
         match hit {
             HeaderHit::Close(i) => self.close_tab(i),
+            HeaderHit::Unpin(i) => self.toggle_pin_tab(i),
             HeaderHit::New => self.new_tab(self.active_cwd()),
             HeaderHit::AgentPanel => self.toggle_agent_panel(),
             HeaderHit::Split => self.split_active_tab(),
@@ -683,7 +687,9 @@ impl TincApp {
             && let Some(&(_, HeaderHit::Tab(i))) =
                 self.header_hits.iter().find(|(r, _)| r.contains(x, y))
         {
-            self.close_tab(i);
+            if !self.is_tab_pinned(i) {
+                self.close_tab(i);
+            }
             return;
         }
 

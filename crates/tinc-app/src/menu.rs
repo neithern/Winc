@@ -77,8 +77,12 @@ pub enum MenuCommand {
     NextAttention,
     /// 重命名指定下标的标签。
     RenameTab(usize),
+    /// 固定或取消固定指定下标的标签。
+    TogglePinTab(usize),
     /// 关闭指定下标的标签。
     CloseTab(usize),
+    /// 关闭除指定下标及已固定标签外的所有其他标签。
+    CloseOtherTabs(usize),
     /// 使用指定下标的本地 Shell 新建标签。
     NewTabWithShell(usize),
     /// 复制指定命令块 ID 的命令文本。
@@ -139,6 +143,8 @@ const COPY_HC_ADDR_BASE: isize = 900_000;
 const REMOTE_HC_MACHINE_BASE: isize = 1_000_000;
 const CONNECT_SSH_BASE: isize = 1_100_000;
 const SEND_BLOCK_AGENT_BASE: isize = 1_200_000;
+const PIN_TAB_BASE: isize = 1_300_000;
+const CLOSE_OTHER_TABS_BASE: isize = 1_400_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -203,11 +209,19 @@ impl MenuCommand {
             Self::NewHcTabOnMachine(i) => REMOTE_HC_MACHINE_BASE + i as isize,
             Self::ConnectSshHost(i) => CONNECT_SSH_BASE + i as isize,
             Self::SendBlockToAgent(id) => SEND_BLOCK_AGENT_BASE + id as isize,
+            Self::TogglePinTab(i) => PIN_TAB_BASE + i as isize,
+            Self::CloseOtherTabs(i) => CLOSE_OTHER_TABS_BASE + i as isize,
         }
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= CLOSE_OTHER_TABS_BASE {
+            return Some(Self::CloseOtherTabs((tag - CLOSE_OTHER_TABS_BASE) as usize));
+        }
+        if tag >= PIN_TAB_BASE {
+            return Some(Self::TogglePinTab((tag - PIN_TAB_BASE) as usize));
+        }
         if tag >= SEND_BLOCK_AGENT_BASE {
             return Some(Self::SendBlockToAgent((tag - SEND_BLOCK_AGENT_BASE) as u32));
         }
@@ -314,10 +328,34 @@ impl MenuCommand {
 pub struct ContextItem {
     /// 菜单标题。
     pub title: std::borrow::Cow<'static, str>,
+    /// 可选的第二行小字说明（macOS 14.4+ 原生 `NSMenuItem.subtitle`）。
+    pub subtitle: Option<std::borrow::Cow<'static, str>>,
     /// 点击后触发的命令。
     pub command: MenuCommand,
     /// 是否可点击。
     pub enabled: bool,
+}
+
+impl ContextItem {
+    /// 创建一个不带副标题的右键菜单项。
+    pub fn new(
+        title: impl Into<std::borrow::Cow<'static, str>>,
+        command: MenuCommand,
+        enabled: bool,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            subtitle: None,
+            command,
+            enabled,
+        }
+    }
+
+    /// 为菜单项附加标准第二行小字说明。
+    pub fn with_subtitle(mut self, subtitle: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
 }
 
 /// 支持勾选状态与子菜单的原生弹出菜单条目。
