@@ -29,6 +29,7 @@ pub(in crate::view) use fields::draw_bar_field;
 pub(in crate::view) mod confirm;
 pub(in crate::view) mod settings;
 pub(in crate::view) mod terminal;
+pub(in crate::view) mod tooltip;
 
 /// 供零拷贝挂载的 `winc-app/src/view/controls.rs` 引用的最小颜色适配层。
 mod workspace {
@@ -137,7 +138,7 @@ pub(in crate::view) mod editor {
     }
 }
 
-/// 绘制一帧 Tinc 主窗口：顶栏标签、终端窗格、查找条及设置浮层。
+/// 绘制一帧 Tinc 主窗口：顶栏标签、终端窗格、查找条、设置浮层及统一悬停工具提示。
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
     frame.surface(full, app.palette.editor_bg);
@@ -147,6 +148,8 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     }
     if app.confirm.is_some() {
         confirm::draw(app, frame);
+    } else {
+        tooltip::draw(app, frame);
     }
 }
 

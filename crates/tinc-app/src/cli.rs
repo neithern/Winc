@@ -25,6 +25,7 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "focus" => Some(cmd_focus(&args[1..])),
         "close" => Some(cmd_close(&args[1..])),
         "tag" => Some(cmd_tag(&args[1..])),
+        "mcp" => Some(cmd_mcp(&args[1..])),
         "preview" => Some(cmd_preview(&args[1..])),
         "status" => Some(cmd_status(&args[1..])),
         "hooks" => Some(cmd_hooks(&args[1..])),
@@ -61,11 +62,13 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
                                       关闭指定或当前窗格（程序化关闭，无需弹窗确认）
   tinc tag [--pane <id>] (<name> | --clear)
                                       为指定或当前窗格设置/清除语义标签
+  tinc mcp [--print-config]           启动内置 stdio MCP Server，或打印客户端配置片段
   tinc preview <file...>              使用系统默认看图软件打开本地图片（支持 - 从 stdin 读取）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
-  tinc hooks [--install-claude | --print-claude]
-                                      生成或安装 Claude Code Hooks → OSC 7501 桥接脚本
-  tinc skill [--install-claude]       输出或安装 Agent Skill 文档（Claude Code / Codex 等）
+  tinc hooks [--install-claude | --install-codex | --install-gemini | --install-all | --print-claude | --print-codex | --print-gemini]
+                                      生成或安装多 Agent Hooks/Notify → OSC 7501 桥接脚本
+  tinc skill [--install-<agent> | --install-all]
+                                      输出或安装 Agent Skill 文档（支持 claude/codex/gemini/opencode/copilot/cursor/qwen/kimi/aider/goose/amp/crush/droid/cline/kiro/openhands/dsh/pi/pig）
 
 环境变量（在 Tinc 终端内自动注入）:
   TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE"
@@ -804,165 +807,135 @@ fn sniff_image_ext(buf: &[u8]) -> &'static str {
     }
 }
 
-fn cmd_hooks(args: &[String]) -> ExitCode {
-    let install_claude = args.iter().any(|a| a == "--install-claude");
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-        eprintln!("tinc hooks: 未找到 HOME 环境变量");
-        return ExitCode::FAILURE;
-    };
-    let script_path = home
-        .join(".config")
-        .join("tinc")
-        .join("hooks")
-        .join("claude-osc7501.sh");
-    let snippet = claude_hooks_json(&script_path.to_string_lossy());
-    if !install_claude {
-        println!("# 桥接脚本路径：{}", script_path.display());
-        println!(
-            "# 使用 `tinc hooks --install-claude` 自动写入脚本并配置 ~/.claude/settings.json\n"
-        );
-        println!("{snippet}");
+fn cmd_mcp(args: &[String]) -> ExitCode {
+    if args.iter().any(|a| a == "--print-config" || a == "--config") {
+        println!("{}", crate::agent_setup::mcp_full_config_doc());
         return ExitCode::SUCCESS;
     }
-    if let Some(parent) = script_path.parent()
-        && let Err(err) = std::fs::create_dir_all(parent)
-    {
-        eprintln!("tinc hooks: 创建目录失败：{err}");
-        return ExitCode::FAILURE;
-    }
-    if let Err(err) = std::fs::write(&script_path, CLAUDE_OSC7501_SH) {
-        eprintln!("tinc hooks: 写入桥接脚本失败：{err}");
-        return ExitCode::FAILURE;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755));
-    }
-
-    let settings_dir = home.join(".claude");
-    let settings_path = settings_dir.join("settings.json");
-    if let Err(err) = std::fs::create_dir_all(&settings_dir) {
-        eprintln!("tinc hooks: 创建 ~/.claude 目录失败：{err}");
-        return ExitCode::FAILURE;
-    }
-    match std::fs::read_to_string(&settings_path) {
-        Ok(existing) => {
-            if existing.contains("claude-osc7501.sh") {
-                println!("已更新桥接脚本：{}", script_path.display());
-                println!("{} 中已存在 Tinc OSC 7501 Hooks 配置。", settings_path.display());
-                return ExitCode::SUCCESS;
-            }
-            if existing.contains("\"hooks\"") {
-                println!("已写入桥接脚本：{}", script_path.display());
-                println!(
-                    "检测到 {} 已有自定义 hooks 字段，为避免覆盖请将以下项合并进去：\n\n{snippet}",
-                    settings_path.display()
-                );
-                return ExitCode::SUCCESS;
-            }
-            let backup = settings_dir.join("settings.json.tinc-bak");
-            let _ = std::fs::write(&backup, &existing);
-            let trimmed = existing.trim_end();
-            if let Some(prefix) = trimmed.strip_suffix('}') {
-                let prefix_trim = prefix.trim_end();
-                let sep = if prefix_trim.ends_with('{') { "\n" } else { ",\n" };
-                let hooks_inner = snippet
-                    .trim()
-                    .strip_prefix('{')
-                    .and_then(|s| s.strip_suffix('}'))
-                    .unwrap_or("");
-                let merged = format!("{prefix_trim}{sep}{hooks_inner}}}\n");
-                if let Err(err) = std::fs::write(&settings_path, merged) {
-                    eprintln!("tinc hooks: 写入 settings.json 失败：{err}");
-                    return ExitCode::FAILURE;
-                }
-                println!("已安装桥接脚本：{}", script_path.display());
-                println!(
-                    "已自动写入 {}（原文件已备份至 {}）",
-                    settings_path.display(),
-                    backup.display()
-                );
-                return ExitCode::SUCCESS;
-            }
-            println!("已写入桥接脚本：{}", script_path.display());
-            println!("请将以下配置手动加入 {}：\n\n{snippet}", settings_path.display());
-            ExitCode::SUCCESS
-        }
-        Err(_) => {
-            if let Err(err) = std::fs::write(&settings_path, format!("{snippet}\n")) {
-                eprintln!("tinc hooks: 写入 settings.json 失败：{err}");
-                return ExitCode::FAILURE;
-            }
-            println!("已安装桥接脚本：{}", script_path.display());
-            println!("已创建 {}", settings_path.display());
-            ExitCode::SUCCESS
-        }
-    }
+    crate::mcp::run_stdio()
 }
 
-fn claude_hooks_json(script: &str) -> String {
-    let q = |arg: &str| json_string(&format!("'{script}' {arg}"));
-    format!(
-        r#"{{
-  "hooks": {{
-    "UserPromptSubmit": [
-      {{
-        "hooks": [{{ "type": "command", "command": {} }}]
-      }}
-    ],
-    "PreToolUse": [
-      {{
-        "hooks": [{{ "type": "command", "command": {} }}]
-      }}
-    ],
-    "Notification": [
-      {{
-        "hooks": [{{ "type": "command", "command": {} }}]
-      }}
-    ],
-    "PermissionRequest": [
-      {{
-        "hooks": [{{ "type": "command", "command": {} }}]
-      }}
-    ],
-    "Stop": [
-      {{
-        "hooks": [{{ "type": "command", "command": {} }}]
-      }}
-    ]
-  }}
-}}"#,
-        q("working"),
-        q("working"),
-        q("blocked"),
-        q("blocked"),
-        q("done")
-    )
+fn cmd_hooks(args: &[String]) -> ExitCode {
+    use crate::agent_setup::{self, AgentKind};
+
+    let mut install_targets: Vec<AgentKind> = Vec::new();
+    let mut print_targets: Vec<AgentKind> = Vec::new();
+
+    for arg in args {
+        match arg.as_str() {
+            "--install-claude" => install_targets.push(AgentKind::Claude),
+            "--install-codex" => install_targets.push(AgentKind::Codex),
+            "--install-gemini" => install_targets.push(AgentKind::Gemini),
+            "--install-all" => {
+                for k in AgentKind::ALL {
+                    if k.supports_hooks() && !install_targets.contains(&k) {
+                        install_targets.push(k);
+                    }
+                }
+            }
+            "--print-claude" => print_targets.push(AgentKind::Claude),
+            "--print-codex" => print_targets.push(AgentKind::Codex),
+            "--print-gemini" => print_targets.push(AgentKind::Gemini),
+            other => {
+                eprintln!(
+                    "tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-gemini | --install-all | --print-claude | --print-codex | --print-gemini）"
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    if !install_targets.is_empty() {
+        let mut all_ok = true;
+        for kind in install_targets {
+            match agent_setup::install_hooks(kind) {
+                Ok(msg) => println!("[{}] {msg}", kind.display_name()),
+                Err(err) => {
+                    eprintln!("[{}] 安装失败：{err}", kind.display_name());
+                    all_ok = false;
+                }
+            }
+        }
+        return if all_ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    if print_targets.is_empty() {
+        print_targets.push(AgentKind::Claude);
+    }
+    for (idx, kind) in print_targets.iter().enumerate() {
+        if idx > 0 {
+            println!();
+        }
+        match agent_setup::hooks_snippet(*kind) {
+            Ok((script_path, snippet)) => {
+                println!(
+                    "# {} 桥接脚本路径：{}",
+                    kind.display_name(),
+                    script_path.display()
+                );
+                let flag = kind.cli_flag();
+                println!(
+                    "# 使用 `tinc hooks --install-{flag}` 或 `--install-all` 自动安装\n"
+                );
+                println!("{snippet}");
+            }
+            Err(err) => {
+                eprintln!("tinc hooks: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn cmd_skill(args: &[String]) -> ExitCode {
-    let install_claude = args.iter().any(|a| a == "--install-claude");
-    let content = SKILL_MD;
-    if install_claude {
-        let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
-            eprintln!("tinc skill: 未找到 HOME 环境变量");
-            return ExitCode::FAILURE;
-        };
-        let dir = home.join(".claude").join("skills").join("tinc");
-        if let Err(err) = std::fs::create_dir_all(&dir) {
-            eprintln!("tinc skill: 创建目录失败：{err}");
+    use crate::agent_setup::{self, AgentKind};
+
+    let mut install_targets: Vec<AgentKind> = Vec::new();
+    for arg in args {
+        if arg == "--install-all" {
+            for k in AgentKind::ALL {
+                if !install_targets.contains(&k) {
+                    install_targets.push(k);
+                }
+            }
+        } else if let Some(name) = arg.strip_prefix("--install-")
+            && let Some(kind) = AgentKind::from_cli_flag(name)
+        {
+            if !install_targets.contains(&kind) {
+                install_targets.push(kind);
+            }
+        } else {
+            eprintln!(
+                "tinc skill: 未知参数 `{arg}`（支持 --install-<agent> 或 --install-all）"
+            );
             return ExitCode::FAILURE;
         }
-        let target = dir.join("SKILL.md");
-        if let Err(err) = std::fs::write(&target, content) {
-            eprintln!("tinc skill: 写入失败：{err}");
-            return ExitCode::FAILURE;
-        }
-        println!("已安装 Tinc Agent Skill：{}", target.display());
-        return ExitCode::SUCCESS;
     }
-    print!("{content}");
+
+    if !install_targets.is_empty() {
+        let mut all_ok = true;
+        for kind in install_targets {
+            match agent_setup::install_skill(kind) {
+                Ok(msg) => println!("[{}] {msg}", kind.display_name()),
+                Err(err) => {
+                    eprintln!("[{}] 安装失败：{err}", kind.display_name());
+                    all_ok = false;
+                }
+            }
+        }
+        return if all_ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    print!("{}", agent_setup::SKILL_MD);
     ExitCode::SUCCESS
 }
 
@@ -1006,55 +979,3 @@ fn extract_json_text(resp: &str) -> Option<String> {
     }
     None
 }
-
-const CLAUDE_OSC7501_SH: &str = r#"#!/bin/sh
-# Bridge Claude Code hooks to Tinc OSC 7501 program status.
-[ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
-[ -w /dev/tty ] || exit 0
-
-case "${1:-}" in
-  working)
-    printf '\033]7501;state=working:app=Claude\033\\' > /dev/tty
-    ;;
-  blocked)
-    printf '\033]7501;state=blocked:kind=permission:app=Claude\033\\' > /dev/tty
-    ;;
-  done)
-    printf '\033]7501;state=done:app=Claude\033\\' > /dev/tty
-    ;;
-  clear)
-    printf '\033]7501;state=clear\033\\' > /dev/tty
-    ;;
-esac
-"#;
-
-const SKILL_MD: &str = r#"---
-name: tinc
-description: Control panes, run parallel tasks, wait for agent states, capture terminal output, and report structured status inside the Tinc terminal.
----
-
-# Tinc Terminal Control
-
-When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `$TINC_PANE` are set), you can control Tinc panes directly via the `tinc` CLI:
-
-## Commands
-- `tinc ls --json` — List all windows, tabs, and panes, including their `pane` id, semantic `tag`, `cwd`, `process`, detected `agent`, and OSC 7501 `status` (`idle`, `working`, `blocked`, `done`, `error`) and `progress`.
-- `tinc split [--direction h|v] [--target-tag <t>] [--tag <name>] --cwd <dir> --cmd "<command>"` — Open a horizontal (`h`, default) or vertical (`v`) split pane and optionally assign a semantic tag.
-- `tinc new [--tag <name>] --cwd <dir> --cmd "<command>"` — Open a new tab with an optional semantic tag.
-- `tinc tag [--pane <id>] <name>` / `tinc tag [--pane <id>] --clear` — Set or clear a pane's semantic tag for stable addressing.
-- `tinc send [--pane <id> | --tag <t>] --enter "<command>"` — Send input to a pane. Add `--wait [done|blocked|error|idle|any]` to atomically submit and wait (refuses to send if the target pane is already `blocked`).
-- `tinc wait [--pane <id> | --panes 1,2 | --tag <t> | --tags a,b] [--mode any|all] --until done --timeout 120000` — Event-driven wait for one or multiple panes (no polling needed).
-- `tinc capture [--pane <id> | --tag <t>] [--last-command] [--lines 200] [--json]` — Read recent output, or use `--last-command --json` to capture structured OSC 133 command metadata (`command`, `cwd`, `exit_code`, `duration_ms`, `running`, `text`).
-- `tinc focus [--pane <id> | --tag <t>]` — Focus a pane in Tinc.
-- `tinc close [--pane <id> | --tag <t>]` — Programmatically close a pane without confirmation dialogs.
-- `tinc preview <file...>` — Open one or more local images (charts, screenshots, diagrams) with the system default image viewer (supports `-` from stdin).
-- `tinc hooks --install-claude` — Install the Claude Code Hooks → OSC 7501 bridge.
-
-## Reporting Program Status (OSC 7501)
-Tinc natively renders OSC 7501 status indicators, progress bars, and macOS notifications:
-- Working with progress: `printf '\e]7501;state=working:progress=45\e\\'`
-- Waiting for user permission/question: `printf '\e]7501;state=blocked:kind=permission\e\\'`
-- Finished: `printf '\e]7501;state=done\e\\'`
-- Error: `printf '\e]7501;state=error\e\\'`
-- Clear: `printf '\e]7501;state=clear\e\\'`
-"#;

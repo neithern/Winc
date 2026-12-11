@@ -963,7 +963,7 @@ fn draw_integration_page(
 
     // 3. 系统分组（macOS：默认终端与 tinc 命令）。
     #[cfg(target_os = "macos")]
-    {
+    let y = {
         let y = y + SETTINGS_GROUP_GAP;
         let y = draw_heading(app, frame, x, y, w, "系统", clip);
         let g = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
@@ -973,10 +973,170 @@ fn draw_integration_page(
         draw_separator(frame, p, x, r0.bottom(), w, clip);
         let r1 = Rect::new(x, r0.bottom(), w, SETTINGS_ROW);
         draw_shell_command_row(app, frame, r1, clip);
-        return g.bottom();
+        g.bottom()
+    };
+
+    // 4. AI Agent 集成（仅展示本机已检测到的 Agent，保留内置 MCP Server 卡片，并提供刷新图标按钮）。
+    let y = y + SETTINGS_GROUP_GAP;
+    let heading_rect = Rect::new(x + SETTINGS_INSET, y, w - SETTINGS_INSET * 2.0, SETTINGS_TITLE);
+    ui_text_small(frame, app, heading_rect.x, heading_rect, "AI Agent 集成", p.text_dim, clip);
+    let btn_size = (SETTINGS_TITLE - 2.0).min(BUTTON);
+    let refresh_btn = Rect::new(
+        (heading_rect.right() - btn_size).round(),
+        (heading_rect.y + (heading_rect.h - btn_size) / 2.0).round(),
+        btn_size,
+        btn_size,
+    );
+    let refresh_hovered = app.settings.hover == Some(Hit::RefreshAgents);
+    draw_button(frame, p, refresh_btn, clip, refresh_hovered, false);
+    let refresh_color = if refresh_hovered { p.text } else { p.text_dim };
+    icons::refresh(frame, center(refresh_btn), refresh_color, clip);
+    let refresh_hit = refresh_btn.intersect(clip);
+    if refresh_hit.h > 0.0 && refresh_hit.w > 0.0 {
+        app.settings.hits.push((refresh_hit, Hit::RefreshAgents));
     }
-    #[cfg(not(target_os = "macos"))]
-    y
+    let y = heading_rect.bottom();
+
+    let installed = app.settings.installed_agents.clone();
+    let total_rows = installed.len().max(1) + 1;
+    let ag = Rect::new(x, y, w, SETTINGS_ROW * total_rows as f32);
+    frame.rect_clipped(ag, RADIUS_CARD, p.group_bg, clip);
+    let mut ry = y;
+    if installed.is_empty() {
+        let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
+        ui_text(
+            frame,
+            app,
+            empty_row.x + SETTINGS_INSET,
+            empty_row,
+            "未检测到已安装的 AI Agent",
+            p.text_muted,
+            clip,
+        );
+        ry += SETTINGS_ROW;
+    } else {
+        for (idx, (kind, status)) in installed.into_iter().enumerate() {
+            if idx > 0 {
+                draw_separator(frame, p, x, ry, w, clip);
+            }
+            let row = Rect::new(x, ry, w, SETTINGS_ROW);
+            draw_agent_integration_row(app, frame, row, kind, status, clip);
+            ry += SETTINGS_ROW;
+        }
+    }
+    draw_separator(frame, p, x, ry, w, clip);
+    let mcp_row = Rect::new(x, ry, w, SETTINGS_ROW);
+    draw_mcp_server_row(app, frame, mcp_row, clip);
+    ag.bottom()
+}
+
+/// 绘制单个 AI Agent（Claude / Codex / Gemini / OpenCode）的状态与一键配置按钮。
+fn draw_agent_integration_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    kind: crate::agent_setup::AgentKind,
+    status: crate::agent_setup::AgentStatus,
+    clip: Rect,
+) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        kind.display_name(),
+        p.text,
+        clip,
+    );
+    let (hint, hint_color): (String, Color) = if let Some((k, msg, is_err)) = &app.settings.agent_notice
+        && *k == kind
+    {
+        (msg.clone(), if *is_err { p.error } else { p.accent })
+    } else {
+        (status.summary().to_owned(), p.text_dim)
+    };
+    let complete = status.is_complete();
+    let btn_label = if complete {
+        "更新配置"
+    } else if status.supports_hooks {
+        "一键配置"
+    } else {
+        "安装 Skill"
+    };
+    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
+    let bw = (tw + 20.0).ceil();
+    let btn = Rect::new(
+        row.right() - SETTINGS_INSET - bw,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        bw,
+        SETTINGS_CONTROL_H,
+    );
+    let hint_x = end + 10.0;
+    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
+    if hint_max_w > 12.0 {
+        let shown = truncate_end(frame, &hint, app.fonts.ui_small, hint_max_w);
+        ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
+    }
+    let hit_id = Hit::InstallAgent(kind);
+    let hovered = app.settings.hover == Some(hit_id);
+    let primary = !complete;
+    let fill = if primary {
+        if hovered {
+            p.accent.alpha(0.88)
+        } else {
+            p.accent
+        }
+    } else if hovered {
+        p.hover
+    } else {
+        p.selected_inactive
+    };
+    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    let text_color = if primary { p.editor_bg } else { p.text };
+    let tx = (btn.x + (btn.w - tw) / 2.0).round();
+    ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
+    let hit = btn.intersect(clip);
+    if hit.h > 0.0 && hit.w > 0.0 {
+        app.settings.hits.push((hit, hit_id));
+    }
+}
+
+/// 绘制内置 MCP Server 行（提供一键复制 JSON 配置片段）。
+fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "MCP Server", p.text, clip);
+    let (hint, hint_color) = if app.settings.mcp_copied {
+        ("已复制 mcpServers JSON 配置到剪贴板", p.accent)
+    } else {
+        ("内置 tinc mcp（stdio JSON-RPC 2.0），供各 Agent 直接调用", p.text_dim)
+    };
+    let btn_label = if app.settings.mcp_copied { "已复制" } else { "复制配置" };
+    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
+    let bw = (tw + 20.0).ceil();
+    let btn = Rect::new(
+        row.right() - SETTINGS_INSET - bw,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        bw,
+        SETTINGS_CONTROL_H,
+    );
+    let hint_x = end + 10.0;
+    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
+    if hint_max_w > 12.0 {
+        let shown = truncate_end(frame, hint, app.fonts.ui_small, hint_max_w);
+        ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
+    }
+    let hovered = app.settings.hover == Some(Hit::CopyMcpConfig);
+    let fill = if hovered { p.hover } else { p.selected_inactive };
+    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    let tx = (btn.x + (btn.w - tw) / 2.0).round();
+    ui_text_small(frame, app, tx, btn, btn_label, p.text, clip);
+    let hit = btn.intersect(clip);
+    if hit.h > 0.0 && hit.w > 0.0 {
+        app.settings.hits.push((hit, Hit::CopyMcpConfig));
+    }
 }
 
 /// 绘制 `herdr-core` 安装状态与一键安装/更新按钮（参考 Mayoi `hcinstall.go`）。
@@ -1512,9 +1672,10 @@ fn draw_about_page(
     let ai_rows = [
         ("状态与通知", "OSC 7501 状态条、系统通知与启发式回退"),
         ("CLI 与控制", "tinc ls / new / split(-d) / send / focus / close / tag"),
+        ("内置 MCP", "tinc mcp（stdio JSON-RPC 2.0），原生暴露 9 个终端控制工具"),
         ("结构化捕获", "tinc capture --last-command（OSC 133 退出码、耗时与纯文本）"),
         ("事件驱动等待", "tinc wait 多窗格/多标签（any|all）与 send --wait 阻塞保护"),
-        ("跳转与桥接", "⌘⇧. 跳至待处理终端，tinc hooks / skill 集成"),
+        ("多 Agent 集成", "自动检测本机 19 种主流 CLI Agent，一键配置 Skill 与 Hooks"),
         ("文件打开", "⌘+点击路径按系统默认应用打开，支持编辑器跳行与可执行文件确认"),
         ("单击移动光标", "命令行内直接单击定位光标，支持折行且不影响拖动选字"),
         ("Herdr 集成", "可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH"),

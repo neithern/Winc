@@ -552,6 +552,12 @@ pub(crate) enum Hit {
     ToggleShellCommand,
     /// 安装或更新 `herdr-core`（`hc`）命令行工具。
     InstallHerdrCore,
+    /// 一键安装或更新指定 AI Agent 的 Skill 与 Hooks。
+    InstallAgent(crate::agent_setup::AgentKind),
+    /// 重新检测本机已安装的 AI Agent 及其集成状态。
+    RefreshAgents,
+    /// 复制内置 MCP Server JSON 配置到剪贴板。
+    CopyMcpConfig,
     /// 「关于」页点击版本号复制到剪贴板。
     CopyVersion,
     /// 卡片主体（吞掉点击避免穿透关闭）。
@@ -587,6 +593,10 @@ pub(crate) enum HitEffect {
     ToggleShellCommand,
     /// 点击了「安装 / 更新 herdr-core」。
     InstallHerdrCore,
+    /// 点击了「一键配置 / 更新配置」安装指定 AI Agent 集成。
+    InstallAgent(crate::agent_setup::AgentKind),
+    /// 点击了「复制配置」复制 MCP Server JSON 配置。
+    CopyMcpConfig,
     /// 点击了版本号，需要复制版本信息到剪贴板。
     CopyVersion,
 }
@@ -630,6 +640,12 @@ pub(crate) struct SettingsUi {
     pub hc_installing: bool,
     /// 最近一次安装 `herdr-core` 的结果提示（文案，是否错误）。
     pub hc_install_notice: Option<(String, bool)>,
+    /// 本机已检测到的 AI Coding Agent（Claude / Codex / Gemini / OpenCode）及其本地集成状态。
+    pub installed_agents: Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>,
+    /// 最近一次点击安装某个 AI Agent 的简短反馈（目标 Agent，文案，是否错误）。
+    pub agent_notice: Option<(crate::agent_setup::AgentKind, String, bool)>,
+    /// MCP Server JSON 配置刚被复制的反馈提示。
+    pub mcp_copied: bool,
 }
 
 impl Default for SettingsUi {
@@ -655,6 +671,9 @@ impl Default for SettingsUi {
             hc_bin_path: None,
             hc_installing: false,
             hc_install_notice: None,
+            installed_agents: Vec::new(),
+            agent_notice: None,
+            mcp_copied: false,
         }
     }
 }
@@ -666,10 +685,13 @@ impl SettingsUi {
         self.scroll = 0.0;
         self.hover = None;
         self.version_copied = false;
+        self.mcp_copied = false;
+        self.agent_notice = None;
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
         // 后台预热已安装字体列表，避免首次打开「界面字体」菜单时卡顿。
         std::thread::spawn(cpui_render::installed_fonts);
         self.refresh_hc_status(hc, true);
+        self.refresh_agent_statuses();
         #[cfg(target_os = "macos")]
         {
             self.default_terminal = crate::macos::is_default_terminal();
@@ -678,6 +700,11 @@ impl SettingsUi {
                 self.shell_command_notice = None;
             }
         }
+    }
+
+    /// 刷新本机已安装的 AI Agent 及其 Hooks/Skill 本地集成状态。
+    pub(crate) fn refresh_agent_statuses(&mut self) {
+        self.installed_agents = crate::agent_setup::detect_installed_agents();
     }
 
     /// 刷新 `herdr-core` 本地探测路径。
@@ -985,6 +1012,9 @@ pub(crate) fn apply_hit(
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
                 if page == Page::Integration {
                     ui.refresh_hc_status(hc, true);
+                    ui.refresh_agent_statuses();
+                    ui.agent_notice = None;
+                    ui.mcp_copied = false;
                     #[cfg(target_os = "macos")]
                     {
                         ui.default_terminal = crate::macos::is_default_terminal();
@@ -1228,6 +1258,16 @@ pub(crate) fn apply_hit(
         #[cfg(target_os = "macos")]
         Hit::ToggleShellCommand => HitEffect::ToggleShellCommand,
         Hit::InstallHerdrCore => HitEffect::InstallHerdrCore,
+        Hit::InstallAgent(kind) => HitEffect::InstallAgent(kind),
+        Hit::RefreshAgents => {
+            ui.refresh_agent_statuses();
+            ui.agent_notice = None;
+            HitEffect::None
+        }
+        Hit::CopyMcpConfig => {
+            ui.mcp_copied = true;
+            HitEffect::CopyMcpConfig
+        }
         Hit::CopyVersion => {
             ui.version_copied = true;
             HitEffect::CopyVersion
