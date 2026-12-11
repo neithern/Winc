@@ -25,6 +25,16 @@ impl TincApp {
         })
     }
 
+    /// 返回设置页按钮对应的工具提示文案与快捷键（与 Winc 保持一致）。
+    pub(crate) fn settings_tooltip_spec(
+        hit: settings::Hit,
+    ) -> Option<(&'static str, Option<&'static str>)> {
+        Some(match hit {
+            settings::Hit::RefreshAgents => ("重新检测", None),
+            _ => return None,
+        })
+    }
+
     /// 当前工具提示的淡入不透明度（0–1，与 Winc 一致）。
     pub(crate) fn tooltip_opacity(&self) -> f32 {
         let Some(since) = self.tooltip.since else {
@@ -49,8 +59,8 @@ impl TincApp {
         1.0 - t * t * (3.0 - 2.0 * t)
     }
 
-    pub(super) fn update_tooltip_hover(&mut self, next: Option<HeaderHit>) {
-        if next.and_then(Self::tooltip_spec).is_none() {
+    fn update_tooltip_active(&mut self, has_tip: bool) {
+        if !has_tip {
             if self.tooltip.shown
                 && let Some((rect, label, shortcut)) = self.tooltip.last.take()
                 && self.animations_enabled()
@@ -67,6 +77,14 @@ impl TincApp {
         }
     }
 
+    pub(super) fn update_tooltip_hover(&mut self, next: Option<HeaderHit>) {
+        self.update_tooltip_active(next.and_then(Self::tooltip_spec).is_some());
+    }
+
+    pub(super) fn update_settings_tooltip_hover(&mut self, next: Option<settings::Hit>) {
+        self.update_tooltip_active(next.and_then(Self::settings_tooltip_spec).is_some());
+    }
+
     pub(super) fn dismiss_tooltip(&mut self) {
         self.tooltip.since = None;
         self.tooltip.shown = false;
@@ -77,6 +95,7 @@ impl TincApp {
     /// 处理鼠标离开窗口。
     pub fn on_cursor_left(&mut self) {
         if self.hover.is_some()
+            || self.settings.hover.is_some()
             || self.hover_split.is_some()
             || self.hover_band.is_some()
             || self.hover_sticky
@@ -84,11 +103,12 @@ impl TincApp {
             || self.tooltip.since.is_some()
         {
             self.hover = None;
+            self.settings.hover = None;
             self.hover_split = None;
             self.hover_band = None;
             self.hover_sticky = false;
             self.hover_link = None;
-            self.update_tooltip_hover(None);
+            self.update_tooltip_active(false);
             self.update_cursor_icon();
             self.request_redraw();
         }
@@ -146,6 +166,7 @@ impl TincApp {
         if self.settings.open {
             let hit = self.settings.hit_at(x, y);
             if hit != self.settings.hover {
+                self.update_settings_tooltip_hover(hit);
                 self.settings.hover = hit;
                 self.update_cursor_icon();
                 self.request_redraw();
@@ -304,6 +325,7 @@ impl TincApp {
         }
         if self.settings.open {
             if state == ElementState::Pressed && button == MouseButton::Left {
+                self.dismiss_tooltip();
                 if let Some(hit) = self.settings.hit_at(x, y) {
                     let effect = settings::apply_hit(
                         &mut self.settings,
@@ -379,6 +401,32 @@ impl TincApp {
                         }
                         settings::HitEffect::InstallHerdrCore => {
                             self.install_herdr_core();
+                        }
+                        settings::HitEffect::InstallAgent(kind) => {
+                            match crate::agent_setup::install_all_for(kind) {
+                                Ok(_) => {
+                                    self.settings.refresh_agent_statuses();
+                                    let status = self
+                                        .settings
+                                        .installed_agents
+                                        .iter()
+                                        .find(|(k, _)| *k == kind)
+                                        .map(|(_, s)| s.summary())
+                                        .unwrap_or("已配置");
+                                    self.settings.agent_notice =
+                                        Some((kind, format!("已完成（{status}）"), false));
+                                }
+                                Err(err) => {
+                                    self.settings.agent_notice = Some((kind, err, true));
+                                }
+                            }
+                            self.request_redraw();
+                        }
+                        settings::HitEffect::CopyMcpConfig => {
+                            if let Some(cb) = &mut self.clipboard {
+                                let _ = cb.set_text(crate::agent_setup::mcp_json_snippet());
+                            }
+                            self.request_redraw();
                         }
                         settings::HitEffect::CopyVersion => {
                             if let Some(cb) = &mut self.clipboard {
@@ -733,6 +781,7 @@ impl TincApp {
             return;
         }
         if self.settings.open {
+            self.dismiss_tooltip();
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y * 36.0,
                 MouseScrollDelta::PixelDelta(pos) => pos.y as f32,

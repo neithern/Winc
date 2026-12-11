@@ -1099,7 +1099,7 @@ impl TincApp {
         {
             return true;
         }
-        if !self.settings.open && matches!(self.drag, Drag::None) {
+        if matches!(self.drag, Drag::None) {
             if self
                 .tooltip
                 .leaving
@@ -3678,7 +3678,7 @@ impl TincApp {
             }
         }
 
-        if !self.settings.open && matches!(self.drag, Drag::None) {
+        if matches!(self.drag, Drag::None) {
             if let Some(since) = self.tooltip.since {
                 let show_at = since + TOOLTIP_DELAY;
                 if now < show_at {
