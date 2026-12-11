@@ -25,6 +25,7 @@ impl TincApp {
             }
             MenuCommand::About => {
                 self.dismiss_tooltip();
+                self.settings.search.set_text("");
                 self.settings.page = settings::Page::About;
                 self.settings.open(&self.hc_config);
                 self.hc_available = self.settings.hc_bin_path.is_some();
