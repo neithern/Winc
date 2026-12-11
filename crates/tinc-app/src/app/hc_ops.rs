@@ -511,6 +511,7 @@ impl TincApp {
         let mut tab = TermTab::new(id, size);
         tab.cwd = cwd.into_bytes();
         self.tabs.push(tab);
+        self.split_layouts.push(TabLayout::single(id));
         self.active = self.tabs.len() - 1;
         self.set_focus(Focus::Terminal);
         self.hc_panes.insert(
@@ -528,6 +529,7 @@ impl TincApp {
         if !self.spawn_hc_attach(id, &addr, true) {
             self.hc_panes.remove(&id);
             self.tabs.pop();
+            self.split_layouts.pop();
             if self.active >= self.tabs.len() {
                 self.active = self.tabs.len().saturating_sub(1);
             }
@@ -616,6 +618,7 @@ impl TincApp {
         let size = self.default_grid_size();
         let tab = TermTab::new(id, size);
         self.tabs.push(tab);
+        self.split_layouts.push(TabLayout::single(id));
         self.active = self.tabs.len() - 1;
         self.set_focus(Focus::Terminal);
         self.hc_panes
@@ -645,6 +648,7 @@ impl TincApp {
             tab.cwd = spec.cwd.as_bytes().to_vec();
         }
         self.tabs.push(tab);
+        self.split_layouts.push(TabLayout::single(id));
         self.active = self.tabs.len() - 1;
         self.set_focus(Focus::Terminal);
         let mut hp = hc::HcPane::starting(hc::HcMode::Owned);

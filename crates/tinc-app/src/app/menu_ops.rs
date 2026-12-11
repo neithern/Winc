@@ -43,6 +43,8 @@ impl TincApp {
             }
             MenuCommand::NewWindow => (self.open_window)(),
             MenuCommand::SplitRight => self.split_active_tab(),
+            MenuCommand::SplitDown => self.split_active_tab_down(),
+            MenuCommand::ToggleZoomPane => self.toggle_zoom_pane(),
             MenuCommand::ClosePane => self.close_active_pane(),
             MenuCommand::CloseWindow => self.request_close_window(),
             MenuCommand::Copy => match self.focus {
@@ -139,6 +141,10 @@ impl TincApp {
             MenuCommand::NextTab => self.cycle_tab(true),
             MenuCommand::PrevPane => self.cycle_pane(false),
             MenuCommand::NextPane => self.cycle_pane(true),
+            MenuCommand::FocusPaneLeft => self.focus_pane_dir(PaneDir::Left),
+            MenuCommand::FocusPaneRight => self.focus_pane_dir(PaneDir::Right),
+            MenuCommand::FocusPaneUp => self.focus_pane_dir(PaneDir::Up),
+            MenuCommand::FocusPaneDown => self.focus_pane_dir(PaneDir::Down),
             MenuCommand::NextAttention => {
                 let _ = self.jump_next_attention();
             }
@@ -410,8 +416,13 @@ impl TincApp {
                     enabled: true,
                 }),
                 Some(ContextItem {
-                    title: Cow::Borrowed("拆分"),
+                    title: Cow::Borrowed("向右拆分"),
                     command: MenuCommand::SplitRight,
+                    enabled: true,
+                }),
+                Some(ContextItem {
+                    title: Cow::Borrowed("向下拆分"),
+                    command: MenuCommand::SplitDown,
                     enabled: true,
                 }),
             ];
@@ -435,8 +446,8 @@ impl TincApp {
             return;
         }
         if let Some(tab) = self.tabs.get(self.active) {
-            let rects = self.pane_rects(tab);
-            if let Some(at) = rects.iter().position(|r| r.contains(x, y))
+            let rects = self.pane_rects_opt(self.active, tab);
+            if let Some(at) = rects.iter().position(|r| r.is_some_and(|r| r.contains(x, y)))
                 && at != tab.pane_at()
             {
                 self.focus_pane(at);
@@ -489,13 +500,27 @@ impl TincApp {
                 enabled: has_cmd,
             }));
         }
-        items.extend([
-            None,
-            Some(ContextItem {
-                title: Cow::Borrowed("拆分"),
-                command: MenuCommand::SplitRight,
+        let pane_count = self.tabs.get(self.active).map_or(0, |t| t.pane_count());
+        let zoomed = self.active_tab_zoomed().is_some();
+        items.push(None);
+        items.push(Some(ContextItem {
+            title: Cow::Borrowed("向右拆分"),
+            command: MenuCommand::SplitRight,
+            enabled: true,
+        }));
+        items.push(Some(ContextItem {
+            title: Cow::Borrowed("向下拆分"),
+            command: MenuCommand::SplitDown,
+            enabled: true,
+        }));
+        if pane_count > 1 {
+            items.push(Some(ContextItem {
+                title: Cow::Borrowed(if zoomed { "还原窗格" } else { "放大窗格" }),
+                command: MenuCommand::ToggleZoomPane,
                 enabled: true,
-            }),
+            }));
+        }
+        items.extend([
             Some(ContextItem {
                 title: Cow::Borrowed("查找…"),
                 command: MenuCommand::Find,

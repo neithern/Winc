@@ -609,6 +609,8 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::NewTab => ("t", MOD_COMMAND),
         MenuCommand::NewWindow => ("n", MOD_COMMAND),
         MenuCommand::SplitRight => ("d", MOD_COMMAND),
+        MenuCommand::SplitDown => ("d", MOD_COMMAND | MOD_SHIFT),
+        MenuCommand::ToggleZoomPane => ("\r", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::ClosePane | MenuCommand::CloseTab(_) => ("w", MOD_COMMAND),
         MenuCommand::CloseWindow => ("w", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Copy => ("c", MOD_COMMAND),
@@ -623,6 +625,10 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::NextTab => ("]", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::PrevPane => ("[", MOD_COMMAND),
         MenuCommand::NextPane => ("]", MOD_COMMAND),
+        MenuCommand::FocusPaneLeft => ("\u{F702}", MOD_COMMAND | MOD_OPTION),
+        MenuCommand::FocusPaneRight => ("\u{F703}", MOD_COMMAND | MOD_OPTION),
+        MenuCommand::FocusPaneUp => ("\u{F700}", MOD_COMMAND | MOD_OPTION),
+        MenuCommand::FocusPaneDown => ("\u{F701}", MOD_COMMAND | MOD_OPTION),
         MenuCommand::PrevBlock => ("\u{F700}", MOD_COMMAND),
         MenuCommand::NextBlock => ("\u{F701}", MOD_COMMAND),
         MenuCommand::FoldOutput => ("[", MOD_COMMAND | MOD_OPTION),
@@ -697,6 +703,14 @@ unsafe fn build_main_menu() {
             add_cmd_item(&menu, "新建标签", MenuCommand::NewTab, "t", MOD_COMMAND, delegate);
             add_cmd_item(&menu, "新建窗口", MenuCommand::NewWindow, "n", MOD_COMMAND, delegate);
             add_cmd_item(&menu, "向右拆分终端", MenuCommand::SplitRight, "d", MOD_COMMAND, delegate);
+            add_cmd_item(
+                &menu,
+                "向下拆分终端",
+                MenuCommand::SplitDown,
+                "d",
+                MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
             add_cmd_item(&menu, "附加到 herdr-core 终端…", MenuCommand::AttachHcMenu, "", 0, delegate);
             add_cmd_item(
                 &menu,
@@ -763,6 +777,46 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(&menu, "上一个窗格", MenuCommand::PrevPane, "[", MOD_COMMAND, delegate);
             add_cmd_item(&menu, "下一个窗格", MenuCommand::NextPane, "]", MOD_COMMAND, delegate);
+            add_cmd_item(
+                &menu,
+                "放大 / 还原当前窗格",
+                MenuCommand::ToggleZoomPane,
+                "\r",
+                MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                "切换到左侧窗格",
+                MenuCommand::FocusPaneLeft,
+                "\u{F702}",
+                MOD_COMMAND | MOD_OPTION,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                "切换到右侧窗格",
+                MenuCommand::FocusPaneRight,
+                "\u{F703}",
+                MOD_COMMAND | MOD_OPTION,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                "切换到上方窗格",
+                MenuCommand::FocusPaneUp,
+                "\u{F700}",
+                MOD_COMMAND | MOD_OPTION,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                "切换到下方窗格",
+                MenuCommand::FocusPaneDown,
+                "\u{F701}",
+                MOD_COMMAND | MOD_OPTION,
+                delegate,
+            );
             add_cmd_item(
                 &menu,
                 "跳到需要关注的终端",
