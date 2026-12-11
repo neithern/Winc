@@ -252,6 +252,13 @@ pub(crate) enum Drag {
         /// 是否已越过拖动阈值进入拖动状态。
         active: bool,
     },
+    /// 拖动左侧 Agent 总览边栏右边缘调整宽度（参考 Winc `Drag::Panel`）。
+    AgentSidebar {
+        /// 按下鼠标时的水平坐标。
+        start_x: f32,
+        /// 开始拖动时的边栏宽度。
+        start_width: f32,
+    },
     /// 终端程序开启了鼠标上报，按住按钮拖动。
     TermMouse(TermButton),
 }

@@ -15,7 +15,7 @@ impl TincApp {
         Some(match hit {
             HeaderHit::New => ("新建终端", Some(if mac { "⌘T" } else { "Ctrl+Shift+T" })),
             HeaderHit::ConnectMenu => ("连接到 SSH 主机", None),
-            HeaderHit::AgentPanel => ("Agent 总览", Some(if mac { "⇧⌘A" } else { "Ctrl+Shift+A" })),
+            HeaderHit::AgentPanel => ("Agent 面板", Some(if mac { "⇧⌘A" } else { "Ctrl+Shift+A" })),
             HeaderHit::Split => ("向右拆分终端（⇧⌘D 向下拆分）", Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
             HeaderHit::ZoomPane => ("还原分屏布局", Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" })),
             HeaderHit::BroadcastInput => ("关闭广播输入", Some(if mac { "⌥⌘I" } else { "Alt+Ctrl+Shift+I" })),
@@ -42,6 +42,34 @@ impl TincApp {
         Some(match hit {
             settings::Hit::RefreshAgents => ("重新检测", None),
             _ => return None,
+        })
+    }
+
+    /// 返回 Agent 面板内按钮对应的工具提示文案与快捷键。
+    pub(crate) fn agent_panel_tooltip_spec(
+        &self,
+        hit: agent_panel::AgentPanelHit,
+    ) -> Option<(&'static str, Option<&'static str>)> {
+        use agent_panel::AgentPanelHit as H;
+        Some(match hit {
+            H::Approve(_) => ("一键允许（发送 y）", None),
+            H::ToggleLock(id) => {
+                if self.locked_panes.contains(&id) {
+                    ("解锁窗格（允许外部写入）", None)
+                } else {
+                    ("锁定窗格（防止外部写入）", None)
+                }
+            }
+            H::SendTarget(_) => ("发送到此 Agent", None),
+            H::FilterAgents => {
+                if self.agent_panel.agents_only {
+                    ("显示全部终端窗格", None)
+                } else {
+                    ("仅显示运行中的 Agent", None)
+                }
+            }
+            H::Close => ("取消发送", Some("Esc")),
+            H::Resize | H::Row(_) | H::Sidebar => return None,
         })
     }
 
@@ -95,6 +123,14 @@ impl TincApp {
         self.update_tooltip_active(next.and_then(Self::settings_tooltip_spec).is_some());
     }
 
+    pub(super) fn update_agent_panel_tooltip_hover(
+        &mut self,
+        next: Option<agent_panel::AgentPanelHit>,
+    ) {
+        let has_tip = next.and_then(|h| self.agent_panel_tooltip_spec(h)).is_some();
+        self.update_tooltip_active(has_tip);
+    }
+
     pub(super) fn dismiss_tooltip(&mut self) {
         self.tooltip.since = None;
         self.tooltip.shown = false;
@@ -106,6 +142,7 @@ impl TincApp {
     pub fn on_cursor_left(&mut self) {
         if self.hover.is_some()
             || self.settings.hover.is_some()
+            || self.agent_panel.hover.is_some()
             || self.hover_split.is_some()
             || self.hover_band.is_some()
             || self.hover_sticky
@@ -114,6 +151,7 @@ impl TincApp {
         {
             self.hover = None;
             self.settings.hover = None;
+            self.agent_panel.hover = None;
             self.hover_split = None;
             self.hover_band = None;
             self.hover_sticky = false;
@@ -140,14 +178,16 @@ impl TincApp {
                 Some(settings::Hit::Card) | None => CursorIcon::Default,
                 Some(_) => CursorIcon::Pointer,
             }
-        } else if self.agent_panel.open {
-            match self.agent_panel.hover {
-                Some(agent_panel::AgentPanelHit::ReplyField) => CursorIcon::Text,
-                Some(agent_panel::AgentPanelHit::Card) | None => CursorIcon::Default,
-                Some(_) => CursorIcon::Pointer,
-            }
+        } else if matches!(self.drag, Drag::AgentSidebar { .. }) {
+            CursorIcon::ColResize
         } else if matches!(self.drag, Drag::Tab { active: true, .. }) {
             CursorIcon::Grabbing
+        } else if let Some(hit) = self.agent_panel.hover {
+            match hit {
+                agent_panel::AgentPanelHit::Resize => CursorIcon::ColResize,
+                agent_panel::AgentPanelHit::Sidebar => CursorIcon::Default,
+                _ => CursorIcon::Pointer,
+            }
         } else if let Some(idx) = self.active_split() {
             match self.split_divider_axis(idx) {
                 Some(SplitAxis::Vertical) => CursorIcon::RowResize,
@@ -159,7 +199,7 @@ impl TincApp {
             || self.hover_link.is_some()
         {
             CursorIcon::Pointer
-        } else if self.mouse.1 >= TOP_BAR {
+        } else if self.mouse.1 >= TOP_BAR && !self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
             CursorIcon::Text
         } else {
             CursorIcon::Default
@@ -189,16 +229,39 @@ impl TincApp {
             }
             return;
         }
-        if self.agent_panel.open {
-            let hit = self.agent_panel.hit_at(x, y);
-            if hit != self.agent_panel.hover {
-                self.agent_panel.hover = hit;
-                self.update_cursor_icon();
-                self.request_redraw();
-            }
-            return;
-        }
         match self.drag {
+            Drag::AgentSidebar {
+                start_x,
+                start_width,
+            } => {
+                let min_w = crate::theme::MIN_PANEL_WIDTH;
+                let max_w = (self.window_size.0 - 320.0).max(min_w);
+                let raw = start_width + x - start_x;
+                self.agent_panel.motion = None;
+                if raw < min_w / 2.0 {
+                    if self.agent_panel.open {
+                        self.agent_panel.open = false;
+                        self.agent_panel.width = start_width;
+                        self.agent_panel.hover = None;
+                        self.settle_focus();
+                        self.sync_terminal_sizes();
+                        self.mark_state_dirty();
+                        self.request_redraw();
+                    }
+                } else {
+                    let next = raw.clamp(min_w, max_w).round();
+                    let changed =
+                        !self.agent_panel.open || (self.agent_panel.width - next).abs() > 0.5;
+                    self.agent_panel.open = true;
+                    self.agent_panel.width = next;
+                    if changed {
+                        self.sync_terminal_sizes();
+                        self.mark_state_dirty();
+                        self.request_redraw();
+                    }
+                }
+                return;
+            }
             Drag::Split(index) => {
                 self.drag_split(index, x, y);
                 return;
@@ -287,6 +350,31 @@ impl TincApp {
             Drag::None => {}
         }
 
+        if !self.sidebar_button_rect().contains(x, y) && self.in_agent_sidebar(x, y) {
+            let hit = self.agent_panel.hit_at(x, y);
+            let had_other = self.hover.is_some()
+                || self.hover_split.is_some()
+                || self.hover_band.is_some()
+                || self.hover_sticky
+                || self.hover_link.is_some();
+            if hit != self.agent_panel.hover || had_other {
+                self.hover = None;
+                self.hover_split = None;
+                self.hover_band = None;
+                self.hover_sticky = false;
+                self.hover_link = None;
+                self.agent_panel.hover = hit;
+                self.update_agent_panel_tooltip_hover(hit);
+                self.update_cursor_icon();
+                self.request_redraw_with(perf::RedrawCause::MouseMove);
+            }
+            return;
+        }
+        let sidebar_hover_cleared = self.agent_panel.hover.take().is_some();
+        if sidebar_hover_cleared {
+            self.update_tooltip_active(false);
+        }
+
         let hit = self
             .header_hits
             .iter()
@@ -308,7 +396,8 @@ impl TincApp {
         } else {
             None
         };
-        if hit != self.hover
+        if sidebar_hover_cleared
+            || hit != self.hover
             || split != self.hover_split
             || band != self.hover_band
             || sticky != self.hover_sticky
@@ -553,72 +642,6 @@ impl TincApp {
             }
             return;
         }
-        if self.agent_panel.open {
-            if state == ElementState::Pressed && button == MouseButton::Left {
-                let now = Instant::now();
-                let is_double = self.last_click.is_some_and(|prev| {
-                    now.duration_since(prev.at) <= MULTI_CLICK
-                        && (prev.x - x).hypot(prev.y - y) <= 6.0
-                });
-                self.last_click = Some(Click {
-                    at: now,
-                    x,
-                    y,
-                    count: if is_double { 2 } else { 1 },
-                });
-                match self.agent_panel.hit_at(x, y) {
-                    Some(agent_panel::AgentPanelHit::Close) | None => {
-                        self.close_agent_panel();
-                    }
-                    Some(agent_panel::AgentPanelHit::Row(pane_id)) => {
-                        let entries = self.agent_panel_entries();
-                        if let Some(idx) = entries.iter().position(|e| e.pane_id == pane_id) {
-                            self.agent_panel.selected = idx;
-                        }
-                        if let Some(payload) = self.agent_panel.pending_payload.take() {
-                            self.send_payload_to_pane(pane_id, &payload);
-                        } else if is_double {
-                            self.jump_to_pane(pane_id);
-                        } else {
-                            self.set_focus(Focus::AgentPanel);
-                            self.request_redraw();
-                        }
-                    }
-                    Some(agent_panel::AgentPanelHit::Jump(pane_id)) => {
-                        if let Some(payload) = self.agent_panel.pending_payload.take() {
-                            self.send_payload_to_pane(pane_id, &payload);
-                        } else {
-                            self.jump_to_pane(pane_id);
-                        }
-                    }
-                    Some(agent_panel::AgentPanelHit::Approve(pane_id)) => {
-                        self.send_quick_reply(pane_id, "y");
-                    }
-                    Some(agent_panel::AgentPanelHit::ToggleLock(pane_id)) => {
-                        self.toggle_lock_pane(pane_id);
-                    }
-                    Some(agent_panel::AgentPanelHit::ReplyField) => {
-                        self.set_focus(Focus::AgentPanel);
-                        self.reset_blink();
-                        self.request_redraw();
-                    }
-                    Some(agent_panel::AgentPanelHit::SendReply) => {
-                        let entries = self.agent_panel_entries();
-                        let text = self.agent_panel.reply.text().to_owned();
-                        if !text.is_empty()
-                            && let Some(entry) = entries.get(self.agent_panel.selected)
-                        {
-                            self.send_quick_reply(entry.pane_id, &text);
-                            self.agent_panel.reply.set_text("");
-                            self.reset_blink();
-                            self.request_redraw();
-                        }
-                    }
-                    Some(agent_panel::AgentPanelHit::Card) => {}
-                }
-            }
-            return;
-        }
         if state == ElementState::Released {
             self.auto_scroll_at = None;
             if button == MouseButton::Left
@@ -663,6 +686,9 @@ impl TincApp {
                 Drag::Tab { active: true, .. } => {
                     self.request_redraw();
                 }
+                Drag::AgentSidebar { .. } => {
+                    self.request_redraw();
+                }
                 Drag::Tab { .. } | Drag::Split(_) | Drag::Scrollbar | Drag::None => {}
             }
             self.update_cursor_icon();
@@ -691,6 +717,81 @@ impl TincApp {
                 self.close_tab(i);
             }
             return;
+        }
+
+        if !self.sidebar_button_rect().contains(x, y) && self.in_agent_sidebar(x, y) {
+            if button == MouseButton::Left {
+                self.finish_rename(true);
+                match self.agent_panel.hit_at(x, y) {
+                    Some(agent_panel::AgentPanelHit::Resize) => {
+                        if count == 2 {
+                            self.agent_panel.width = agent_panel::DEFAULT_SIDEBAR_WIDTH;
+                            self.agent_panel.motion = None;
+                            self.sync_terminal_sizes();
+                            self.mark_state_dirty();
+                            self.request_redraw();
+                        } else {
+                            self.drag = Drag::AgentSidebar {
+                                start_x: x,
+                                start_width: self.agent_sidebar_full_w(),
+                            };
+                            self.update_cursor_icon();
+                        }
+                    }
+                    Some(agent_panel::AgentPanelHit::FilterAgents) => {
+                        self.agent_panel.agents_only = !self.agent_panel.agents_only;
+                        self.agent_panel.scroll = 0.0;
+                        self.agent_panel.selected = 0;
+                        self.request_redraw();
+                    }
+                    Some(agent_panel::AgentPanelHit::Close) => {
+                        self.cancel_agent_pick();
+                    }
+                    Some(agent_panel::AgentPanelHit::Row(pane_id))
+                    | Some(agent_panel::AgentPanelHit::SendTarget(pane_id)) => {
+                        let entries = self.agent_panel_entries();
+                        if let Some(idx) = entries.iter().position(|e| e.pane_id == pane_id) {
+                            self.agent_panel.selected = idx;
+                        }
+                        if let Some(payload) = self.agent_panel.pending_payload.clone() {
+                            self.send_payload_to_pane(pane_id, &payload);
+                        } else {
+                            self.jump_to_pane(pane_id);
+                        }
+                    }
+                    Some(agent_panel::AgentPanelHit::Approve(pane_id)) => {
+                        self.send_quick_reply(pane_id, "y");
+                    }
+                    Some(agent_panel::AgentPanelHit::ToggleLock(pane_id)) => {
+                        self.toggle_lock_pane(pane_id);
+                    }
+                    Some(agent_panel::AgentPanelHit::Sidebar) | None => {
+                        if y < TOP_BAR {
+                            let is_double = self
+                                .title_click
+                                .is_some_and(|at| now.duration_since(at) <= MULTI_CLICK);
+                            self.title_click = if is_double { None } else { Some(now) };
+                            if let Some(window) = &self.window {
+                                if is_double {
+                                    #[cfg(target_os = "macos")]
+                                    crate::macos::title_bar_double_click(window);
+                                    #[cfg(not(target_os = "macos"))]
+                                    window.set_maximized(!window.is_maximized());
+                                } else {
+                                    let _ = window.drag_window();
+                                }
+                            }
+                        } else if self.focus == Focus::AgentPanel {
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if self.focus == Focus::AgentPanel {
+            self.set_focus(Focus::Terminal);
         }
 
         if button == MouseButton::Left {
@@ -921,11 +1022,11 @@ impl TincApp {
 
     /// 处理触控板双指捏合手势（放大为正，累积满 [`FONT_PINCH_STEP`] 步进调整终端字号，对齐 Winc `cecad612`）。
     pub fn on_pinch(&mut self, delta: f32) {
-        if self.confirm.is_some() || self.settings.open || self.agent_panel.open {
+        if self.confirm.is_some() || self.settings.open {
             self.pinch_acc = 0.0;
             return;
         }
-        if self.mouse.1 < TOP_BAR {
+        if self.mouse.1 < TOP_BAR || self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
             self.pinch_acc = 0.0;
             return;
         }
@@ -950,7 +1051,7 @@ impl TincApp {
             && primary
             && !keys.shift_key()
             && !keys.alt_key();
-        let in_terminal = self.mouse.1 >= TOP_BAR;
+        let in_terminal = self.mouse.1 >= TOP_BAR && !self.in_agent_sidebar(self.mouse.0, self.mouse.1);
         let amount = match delta {
             MouseScrollDelta::LineDelta(_, y) => {
                 if !held || !in_terminal {
@@ -1009,7 +1110,7 @@ impl TincApp {
             self.request_redraw();
             return;
         }
-        if self.agent_panel.open {
+        if self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y * 36.0,
                 MouseScrollDelta::PixelDelta(pos) => pos.y as f32,

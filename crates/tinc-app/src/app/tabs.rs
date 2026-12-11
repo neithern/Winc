@@ -49,9 +49,13 @@ impl TincApp {
                 pinned,
             });
         }
+        let agent_sidebar_width = ((self.agent_panel.width - agent_panel::DEFAULT_SIDEBAR_WIDTH).abs() > 0.5)
+            .then_some(self.agent_panel.width);
         Some(state::SavedWindow {
             window,
             active: self.active.min(saved_tabs.len().saturating_sub(1)),
+            agent_sidebar_open: self.agent_panel.open,
+            agent_sidebar_width,
             tabs: saved_tabs,
         })
     }
@@ -794,6 +798,13 @@ impl TincApp {
         };
         if saved.tabs.is_empty() || !self.ready || self.client.is_none() {
             return;
+        }
+        if !self.is_quick_terminal {
+            self.agent_panel.open = saved.agent_sidebar_open;
+            if let Some(w) = saved.agent_sidebar_width {
+                self.agent_panel.width = w.max(crate::theme::MIN_PANEL_WIDTH);
+            }
+            self.agent_panel.motion = None;
         }
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let integration = integration_dir(&self.config);

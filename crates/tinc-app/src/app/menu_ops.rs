@@ -71,13 +71,7 @@ impl TincApp {
                         let _ = cb.set_text(find.field.selected_text().to_owned());
                     }
                 }
-                Focus::AgentPanel => {
-                    if let Some(cb) = &mut self.clipboard
-                        && !self.agent_panel.reply.selected_text().is_empty()
-                    {
-                        let _ = cb.set_text(self.agent_panel.reply.selected_text().to_owned());
-                    }
-                }
+                Focus::AgentPanel => {}
                 Focus::Terminal => self.copy_selection(false),
             },
             MenuCommand::Paste => match self.focus {
@@ -111,12 +105,7 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
-                Focus::AgentPanel => {
-                    if let Some(text) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) {
-                        self.agent_panel.reply.insert(&text);
-                        self.request_redraw();
-                    }
-                }
+                Focus::AgentPanel => {}
                 Focus::Terminal => self.paste_clipboard(),
             },
             MenuCommand::SelectAll => match self.focus {
@@ -136,10 +125,7 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
-                Focus::AgentPanel => {
-                    self.agent_panel.reply.select_all();
-                    self.request_redraw();
-                }
+                Focus::AgentPanel => {}
                 Focus::Terminal => {
                     self.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -471,7 +457,7 @@ impl TincApp {
             crate::macos::popup_context_menu(&window, x, y, &items);
             return;
         }
-        if y < TOP_BAR {
+        if y < TOP_BAR || self.in_agent_sidebar(x, y) {
             return;
         }
         if let Some(tab) = self.tabs.get(self.active) {

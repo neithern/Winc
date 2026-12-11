@@ -325,8 +325,8 @@ impl TincApp {
             }
             return;
         }
-        if self.agent_panel.open {
-            self.on_key_agent_panel(event, cmd);
+        if self.focus == Focus::AgentPanel {
+            self.on_key_agent_panel(event);
             return;
         }
         if self.focus == Focus::Rename {
@@ -736,10 +736,11 @@ impl TincApp {
                 self.preedit.clear();
                 self.preedit.push_str(text);
             }
-            Focus::Find | Focus::Rename | Focus::SettingsSearch | Focus::AgentPanel => {
+            Focus::Find | Focus::Rename | Focus::SettingsSearch => {
                 self.ime.field_preedit.clear();
                 self.ime.field_preedit.push_str(text);
             }
+            Focus::AgentPanel => {}
         }
         self.reset_blink();
         self.request_redraw();
@@ -772,13 +773,9 @@ impl TincApp {
                     self.request_redraw();
                 }
             }
-            Focus::AgentPanel => {
-                self.agent_panel.reply.insert(text);
-                self.reset_blink();
-                self.request_redraw();
-            }
+            Focus::AgentPanel => {}
             Focus::Terminal => {
-                if !self.settings.open && !self.agent_panel.open {
+                if !self.settings.open {
                     self.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.selection = None;
@@ -788,16 +785,6 @@ impl TincApp {
             }
         }
     }
-}
-
-pub(super) fn handle_field_key_pub(
-    field: &mut TextField,
-    event: &KeyEvent,
-    m: ModifiersState,
-    cmd: bool,
-    clip: Option<&mut arboard::Clipboard>,
-) {
-    handle_field_key(field, event, m, cmd, clip);
 }
 
 fn handle_field_key(
