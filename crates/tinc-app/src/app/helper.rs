@@ -1,5 +1,6 @@
 //! `winc-pty` 辅助进程生命周期、事件轮询、环境变量与终端主题同步。
 
+use crate::i18n::{is_en, tr};
 use super::*;
 
 impl TincApp {
@@ -10,7 +11,7 @@ impl TincApp {
         }
         let Some(path) = helper_path() else {
             self.error = Some(
-                "未找到 winc-pty（请先构建 winc-pty 或设置环境变量 WINC_PTY）".to_owned(),
+                tr("未找到 winc-pty（请先构建 winc-pty 或设置环境变量 WINC_PTY）", "winc-pty not found (build winc-pty or set WINC_PTY)").to_owned(),
             );
             return;
         };
@@ -23,7 +24,7 @@ impl TincApp {
                 self.error = None;
             }
             Err(err) => {
-                self.error = Some(format!("启动 winc-pty 失败：{err}"));
+                self.error = Some(if is_en() { format!("Failed to launch winc-pty: {err}") } else { format!("启动 winc-pty 失败：{err}") });
             }
         }
     }
@@ -81,7 +82,7 @@ impl TincApp {
                     self.flush_spawns();
                 } else {
                     self.client = None;
-                    self.error = Some("winc-pty 协议版本不匹配".to_owned());
+                    self.error = Some(tr("winc-pty 协议版本不匹配", "winc-pty protocol version mismatch").to_owned());
                 }
                 true
             }
@@ -265,12 +266,12 @@ impl TincApp {
                             .unwrap_or(if tab_label.is_empty() { "Tinc" } else { &tab_label });
                         let subtitle = s.title.as_deref().unwrap_or("");
                         let default_body = match (s.state, s.kind) {
-                            (StatusState::Blocked, Some(StatusKind::Permission)) => "等待你批准操作",
-                            (StatusState::Blocked, Some(StatusKind::Question)) => "等待你回答问题",
-                            (StatusState::Blocked, Some(StatusKind::Auth)) => "需要登录或验证凭据",
-                            (StatusState::Blocked, None) => "等待你的处理",
-                            (StatusState::Error, _) => "任务执行出错",
-                            (StatusState::Done, _) => "任务已完成",
+                            (StatusState::Blocked, Some(StatusKind::Permission)) => tr("等待你批准操作", "Waiting for your approval"),
+                            (StatusState::Blocked, Some(StatusKind::Question)) => tr("等待你回答问题", "Waiting for your answer"),
+                            (StatusState::Blocked, Some(StatusKind::Auth)) => tr("需要登录或验证凭据", "Login or authentication required"),
+                            (StatusState::Blocked, None) => tr("等待你的处理", "Waiting for your action"),
+                            (StatusState::Error, _) => tr("任务执行出错", "Task failed with error"),
+                            (StatusState::Done, _) => tr("任务已完成", "Task completed"),
                             _ => "",
                         };
                         let body = s
@@ -394,7 +395,7 @@ impl TincApp {
                 ..
             } => {
                 self.close_pane_by_id(id);
-                self.error = Some(format!("启动 {program} 失败：{error}"));
+                self.error = Some(if is_en() { format!("Failed to start {program}: {error}") } else { format!("启动 {program} 失败：{error}") });
                 true
             }
         }

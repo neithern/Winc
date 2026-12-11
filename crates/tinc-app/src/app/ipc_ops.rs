@@ -1,5 +1,6 @@
 //! 本地 IPC 窗格查询、控制、等待器及状态序列化辅助函数。
 
+use crate::i18n::{is_en, tr};
 use super::*;
 
 impl TincApp {
@@ -27,13 +28,13 @@ impl TincApp {
     pub(crate) fn ipc_set_tag(&mut self, pane: Option<u16>, tag: &str) -> Result<u16, String> {
         let target_id = if let Some(id) = pane {
             if !self.ipc_has_pane(id) {
-                return Err(format!("未找到窗格 {id}"));
+                return Err(if is_en() { format!("Pane {id} not found") } else { format!("未找到窗格 {id}") });
             }
             id
         } else if let Some(tab) = self.tabs.get(self.active) {
             tab.id
         } else {
-            return Err("当前窗口没有可用窗格".to_owned());
+            return Err(tr("当前窗口没有可用窗格", "No available pane in current window").to_owned());
         };
         let cleaned = tag.trim();
         if cleaned.is_empty() {
@@ -49,13 +50,13 @@ impl TincApp {
     pub(crate) fn ipc_close_pane(&mut self, pane: Option<u16>) -> Result<u16, String> {
         let target_id = if let Some(id) = pane {
             if !self.ipc_has_pane(id) {
-                return Err(format!("未找到窗格 {id}"));
+                return Err(if is_en() { format!("Pane {id} not found") } else { format!("未找到窗格 {id}") });
             }
             id
         } else if let Some(tab) = self.tabs.get(self.active) {
             tab.id
         } else {
-            return Err("当前窗口没有可用窗格".to_owned());
+            return Err(tr("当前窗口没有可用窗格", "No available pane in current window").to_owned());
         };
         self.close_pane_by_id(target_id);
         Ok(target_id)
@@ -143,7 +144,7 @@ impl TincApp {
     ) -> Result<u16, String> {
         let (target_id, fallback_cwd) = if let Some(id) = pane {
             let Some(p) = self.pane_by_id_mut(id) else {
-                return Err(format!("未找到窗格 {id}"));
+                return Err(if is_en() { format!("Pane {id} not found") } else { format!("未找到窗格 {id}") });
             };
             (id, p.cwd.clone())
         } else if let Some(tab) = self.tabs.get(self.active) {
@@ -187,10 +188,10 @@ impl TincApp {
         } else if let Some(tab) = self.tabs.get(self.active) {
             tab.id
         } else {
-            return Err("当前窗口没有可用窗格".to_owned());
+            return Err(tr("当前窗口没有可用窗格", "No available pane in current window").to_owned());
         };
         if self.locked_panes.contains(&target_id) {
-            return Err(format!("pane_locked: 窗格 {target_id} 已锁定，拒绝外部写入"));
+            return Err(if is_en() { format!("pane_locked: pane {target_id} is locked; external write rejected") } else { format!("pane_locked: 窗格 {target_id} 已锁定，拒绝外部写入") });
         }
         let mut bytes = text.as_bytes().to_vec();
         if enter {
@@ -198,14 +199,14 @@ impl TincApp {
         }
         let ended = self
             .pane_by_id_mut(target_id)
-            .ok_or_else(|| format!("未找到窗格 {target_id}"))?
+            .ok_or_else(|| if is_en() { format!("Pane {target_id} not found") } else { format!("未找到窗格 {target_id}") })?
             .ended
             .is_some();
         if ended {
-            return Err(format!("窗格 {target_id} 进程已退出"));
+            return Err(if is_en() { format!("Pane {target_id} process has exited") } else { format!("窗格 {target_id} 进程已退出") });
         }
         let Some(client) = &self.client else {
-            return Err("终端辅助进程未连接".to_owned());
+            return Err(tr("终端辅助进程未连接", "Terminal helper not connected").to_owned());
         };
         if !bytes.is_empty() {
             let mut rest = bytes.len() as u64;
@@ -234,11 +235,11 @@ impl TincApp {
                 .iter()
                 .flat_map(|t| t.panes())
                 .find(|p| p.id == id)
-                .ok_or_else(|| format!("未找到窗格 {id}"))?
+                .ok_or_else(|| if is_en() { format!("Pane {id} not found") } else { format!("未找到窗格 {id}") })?
         } else {
             self.tabs
                 .get(self.active)
-                .ok_or_else(|| "当前窗口没有可用窗格".to_owned())?
+                .ok_or_else(|| tr("当前窗口没有可用窗格", "No available pane in current window").to_owned())?
         };
         let limit = max_lines.clamp(1, 5000) as u64;
         let end = target.history.1 + target.rows.len() as u64;
@@ -267,11 +268,11 @@ impl TincApp {
                 .iter()
                 .flat_map(|t| t.panes())
                 .find(|p| p.id == id)
-                .ok_or_else(|| format!("未找到窗格 {id}"))?
+                .ok_or_else(|| if is_en() { format!("Pane {id} not found") } else { format!("未找到窗格 {id}") })?
         } else {
             self.tabs
                 .get(self.active)
-                .ok_or_else(|| "当前窗口没有可用窗格".to_owned())?
+                .ok_or_else(|| tr("当前窗口没有可用窗格", "No available pane in current window").to_owned())?
         };
         let block = target
             .blocks
@@ -342,7 +343,7 @@ impl TincApp {
             .iter()
             .position(|t| t.panes().any(|p| p.id == pane))
         else {
-            return Err(format!("未找到窗格 {pane}"));
+            return Err(if is_en() { format!("Pane {pane} not found") } else { format!("未找到窗格 {pane}") });
         };
         self.activate_tab(tab_idx);
         if let Some(at) = self.tabs[tab_idx]
@@ -372,13 +373,13 @@ impl TincApp {
             None => match self.tabs.get(self.active) {
                 Some(t) => t.id,
                 None => {
-                    let _ = reply.send(crate::ipc::json_error("当前窗口没有可用窗格"));
+                    let _ = reply.send(crate::ipc::json_error(tr("当前窗口没有可用窗格", "No available pane in current window")));
                     return;
                 }
             },
         };
         let Some(target) = self.pane_by_id(target_id) else {
-            let _ = reply.send(crate::ipc::json_error(&format!("未找到窗格 {target_id}")));
+            let _ = reply.send(crate::ipc::json_error(&if is_en() { format!("Pane {target_id} not found") } else { format!("未找到窗格 {target_id}") }));
             return;
         };
         if let Some(reason) = wait_condition_satisfied_now(target, until) {
@@ -413,7 +414,7 @@ impl TincApp {
             None => match self.tabs.get(self.active) {
                 Some(t) => t.id,
                 None => {
-                    let _ = reply.send(crate::ipc::json_error("当前窗口没有可用窗格"));
+                    let _ = reply.send(crate::ipc::json_error(tr("当前窗口没有可用窗格", "No available pane in current window")));
                     return;
                 }
             },
@@ -425,12 +426,12 @@ impl TincApp {
             return;
         }
         let Some(target) = self.pane_by_id(target_id) else {
-            let _ = reply.send(crate::ipc::json_error(&format!("未找到窗格 {target_id}")));
+            let _ = reply.send(crate::ipc::json_error(&if is_en() { format!("Pane {target_id} not found") } else { format!("未找到窗格 {target_id}") }));
             return;
         };
         if effective_status(target).is_some_and(|(s, _)| s.state == StatusState::Blocked) {
             let _ = reply.send(crate::ipc::json_error(
-                "agent_blocked: 目标窗格当前处于等待处理状态，已取消发送",
+                tr("agent_blocked: 目标窗格当前处于等待处理状态，已取消发送", "agent_blocked: target pane is currently blocked; send cancelled"),
             ));
             return;
         }

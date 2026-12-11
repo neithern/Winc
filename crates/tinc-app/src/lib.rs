@@ -9,6 +9,8 @@ pub mod agent_setup;
 pub mod app;
 /// 面向 AI Agent 与外部脚本的 CLI 控制子命令。
 pub mod cli;
+/// Tinc 专属中英双语界面文案辅助。
+pub(crate) mod i18n;
 /// 本地 Unix Socket IPC 通道。
 pub mod ipc;
 /// 内置 stdio JSON-RPC 2.0 MCP Server。
@@ -62,6 +64,9 @@ pub(crate) mod winc {
 /// 启动 Tinc 独立终端应用（命令行命中控制子命令时以无界面 CLI 模式执行）。
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        i18n::init_cli_locale();
+    }
     if let Some(code) = cli::try_run(&args) {
         std::process::exit(if code == std::process::ExitCode::SUCCESS {
             0

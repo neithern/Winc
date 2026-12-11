@@ -1,6 +1,7 @@
 //! Agent 状态总览左侧边栏（参考 Winc 左侧边栏交互）：
 //! 支持折叠/展开、平滑滑动、拖拽调宽、按紧急度排序、一键批准与防外部写入锁定。
 
+use crate::i18n::{is_en, tr};
 use super::*;
 
 /// 左侧 Agent 总览边栏默认宽度（逻辑像素）。
@@ -317,7 +318,7 @@ impl TincApp {
             .filter(|p| p.ended.is_none())
             .map(|p| p.modes)
         else {
-            self.error = Some(format!("目标窗格 {target_pane} 不可用或已退出"));
+            self.error = Some(if is_en() { format!("Target pane {target_pane} is unavailable or exited") } else { format!("目标窗格 {target_pane} 不可用或已退出") });
             self.request_redraw();
             return;
         };
@@ -362,7 +363,7 @@ impl TincApp {
                         .get(&pane.id)
                         .map(|t| format!(" #{t}"))
                         .unwrap_or_default();
-                    out.push((pane.id, format!("{agent} · 窗格 {}{tag}", pane.id)));
+                    out.push((pane.id, if is_en() { format!("{agent} · Pane {}{tag}", pane.id) } else { format!("{agent} · 窗格 {}{tag}", pane.id) }));
                 }
             }
         }
@@ -375,7 +376,7 @@ impl TincApp {
         match targets.as_slice() {
             [] => {
                 self.error = Some(
-                    "未检测到其他运行中的 Agent 窗格：请先在另一标签或分屏启动 Claude / Antigravity / Codex 等 CLI Agent"
+                    tr("未检测到其他运行中的 Agent 窗格：请先在另一标签或分屏启动 Claude / Antigravity / Codex 等 CLI Agent", "No other running Agent pane detected: start a CLI Agent (Claude / Antigravity / Codex) in another tab or split first")
                         .to_owned(),
                 );
                 self.request_redraw();
@@ -409,7 +410,7 @@ impl TincApp {
         if let Some(id) = block_id {
             self.send_block_to_agent(id);
         } else {
-            self.error = Some("当前窗格没有选区或可发送的命令输出".to_owned());
+            self.error = Some(tr("当前窗格没有选区或可发送的命令输出", "No selection or command output to send in this pane").to_owned());
             self.request_redraw();
         }
     }
@@ -425,14 +426,14 @@ impl TincApp {
             let cwd = String::from_utf8_lossy(&tab.cwd).into_owned();
             Some((tab.id, cwd, trimmed.to_owned()))
         }) else {
-            self.error = Some("当前没有选中的终端文本".to_owned());
+            self.error = Some(tr("当前没有选中的终端文本", "No terminal text selected").to_owned());
             self.request_redraw();
             return;
         };
         let payload = if cwd.is_empty() {
-            format!("以下来自终端窗格：\n```\n{text}\n```\n")
+            if is_en() { format!("From terminal pane:\n```\n{text}\n```\n") } else { format!("以下来自终端窗格：\n```\n{text}\n```\n") }
         } else {
-            format!("以下来自终端窗格（目录：{cwd}）：\n```\n{text}\n```\n")
+            if is_en() { format!("From terminal pane (cwd: {cwd}):\n```\n{text}\n```\n") } else { format!("以下来自终端窗格（目录：{cwd}）：\n```\n{text}\n```\n") }
         };
         self.route_payload_to_agent(source_id, payload);
     }
@@ -473,9 +474,9 @@ impl TincApp {
             let output = lines.join("\n");
             let header = match block.exit {
                 Some(code) if code != 0 => {
-                    format!("命令执行失败（退出码 {code}，目录：{cwd}）：")
+                    if is_en() { format!("Command failed (exit code {code}, cwd: {cwd}):") } else { format!("命令执行失败（退出码 {code}，目录：{cwd}）：") }
                 }
-                _ => format!("命令输出（目录：{cwd}）："),
+                _ => if is_en() { format!("Command output (cwd: {cwd}):") } else { format!("命令输出（目录：{cwd}）：") },
             };
             let mut text = format!("{header}\n$ {cmd}\n");
             if !output.is_empty() {
@@ -484,11 +485,11 @@ impl TincApp {
                 text.push_str("\n```\n");
             }
             if block.exit.is_some_and(|c| c != 0) {
-                text.push_str("请帮我排查原因并给出修复方案。");
+                text.push_str(tr("请帮我排查原因并给出修复方案。", "Please help diagnose the issue and suggest a fix."));
             }
             Some((tab.id, text))
         }) else {
-            self.error = Some("未找到可发送的命令块内容".to_owned());
+            self.error = Some(tr("未找到可发送的命令块内容", "No command block content found to send").to_owned());
             self.request_redraw();
             return;
         };

@@ -496,11 +496,19 @@ fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), 
         UploadPayload::ImagePng(png) => {
             let size = png.len() as u64;
             if size > MAX_UPLOAD {
-                return Err(format!(
-                    "图片大小（{}）超过上传上限（{}）",
-                    format_size(size),
-                    format_size(MAX_UPLOAD)
-                ));
+                return Err(if crate::i18n::is_en() {
+                    format!(
+                        "Image size ({}) exceeds upload limit ({})",
+                        format_size(size),
+                        format_size(MAX_UPLOAD)
+                    )
+                } else {
+                    format!(
+                        "图片大小（{}）超过上传上限（{}）",
+                        format_size(size),
+                        format_size(MAX_UPLOAD)
+                    )
+                });
             }
             Ok((
                 vec![UploadItem {
@@ -516,23 +524,40 @@ fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), 
             let mut total = 0u64;
             let mut out = Vec::with_capacity(files.len());
             for file in files {
-                let meta = std::fs::metadata(&file)
-                    .map_err(|e| format!("无法读取 {}：{e}", file.display()))?;
+                let meta = std::fs::metadata(&file).map_err(|e| {
+                    if crate::i18n::is_en() {
+                        format!("Failed to read {}: {e}", file.display())
+                    } else {
+                        format!("无法读取 {}：{e}", file.display())
+                    }
+                })?;
                 if meta.is_dir() {
                     let name = file
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or("文件夹");
-                    return Err(format!("暂不支持自动上传文件夹「{name}」到远端"));
+                        .unwrap_or(crate::i18n::tr("文件夹", "folder"));
+                    return Err(if crate::i18n::is_en() {
+                        format!("Automatic upload of folder \"{name}\" to remote is not supported yet")
+                    } else {
+                        format!("暂不支持自动上传文件夹「{name}」到远端")
+                    });
                 }
                 let size = meta.len();
                 total = total.saturating_add(size);
                 if total > MAX_UPLOAD {
-                    return Err(format!(
-                        "文件总大小（{}）超过上传上限（{}）",
-                        format_size(total),
-                        format_size(MAX_UPLOAD)
-                    ));
+                    return Err(if crate::i18n::is_en() {
+                        format!(
+                            "Total file size ({}) exceeds upload limit ({})",
+                            format_size(total),
+                            format_size(MAX_UPLOAD)
+                        )
+                    } else {
+                        format!(
+                            "文件总大小（{}）超过上传上限（{}）",
+                            format_size(total),
+                            format_size(MAX_UPLOAD)
+                        )
+                    });
                 }
                 let raw_name = file
                     .file_name()
@@ -546,7 +571,7 @@ fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), 
                 });
             }
             if out.is_empty() {
-                return Err("没有可上传的文件".to_owned());
+                return Err(crate::i18n::tr("没有可上传的文件", "No files to upload").to_owned());
             }
             Ok((out, total))
         }
@@ -720,7 +745,14 @@ fn upload_to_remote(
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => return (host, Some(UploadOutcome::Failed(format!("启动 ssh 上传失败：{e}")))),
+            Err(e) => {
+                let msg = if crate::i18n::is_en() {
+                    format!("Failed to start ssh upload: {e}")
+                } else {
+                    format!("启动 ssh 上传失败：{e}")
+                };
+                return (host, Some(UploadOutcome::Failed(msg)));
+            }
         };
 
         let mut write_err: Option<io::Error> = None;
@@ -733,13 +765,12 @@ fn upload_to_remote(
                             drop(stdin);
                             let _ = child.kill();
                             let _ = child.wait();
-                            return (
-                                host,
-                                Some(UploadOutcome::Failed(format!(
-                                    "读取 {} 失败：{e}",
-                                    path.display()
-                                ))),
-                            );
+                            let msg = if crate::i18n::is_en() {
+                                format!("Failed to read {}: {e}", path.display())
+                            } else {
+                                format!("读取 {} 失败：{e}", path.display())
+                            };
+                            return (host, Some(UploadOutcome::Failed(msg)));
                         }
                     };
                     loop {
@@ -756,13 +787,12 @@ fn upload_to_remote(
                                 drop(stdin);
                                 let _ = child.kill();
                                 let _ = child.wait();
-                                return (
-                                    host,
-                                    Some(UploadOutcome::Failed(format!(
-                                        "读取 {} 失败：{e}",
-                                        path.display()
-                                    ))),
-                                );
+                                let msg = if crate::i18n::is_en() {
+                                    format!("Failed to read {}: {e}", path.display())
+                                } else {
+                                    format!("读取 {} 失败：{e}", path.display())
+                                };
+                                return (host, Some(UploadOutcome::Failed(msg)));
                             }
                         };
                         if let Err(e) = stdin.write_all(&chunk_buf[..n]) {
@@ -800,7 +830,14 @@ fn upload_to_remote(
 
         let output = match child.wait_with_output() {
             Ok(o) => o,
-            Err(e) => return (host, Some(UploadOutcome::Failed(format!("等待 ssh 上传完成失败：{e}")))),
+            Err(e) => {
+                let msg = if crate::i18n::is_en() {
+                    format!("Failed waiting for ssh upload: {e}")
+                } else {
+                    format!("等待 ssh 上传完成失败：{e}")
+                };
+                return (host, Some(UploadOutcome::Failed(msg)));
+            }
         };
         if ctx.cancel.load(Ordering::Relaxed) {
             return (host, Some(UploadOutcome::Cancelled));
@@ -815,18 +852,38 @@ fn upload_to_remote(
                     .trim()
                     .to_owned()
             } else if let Some(e) = write_err {
-                format!("向远端写入数据失败：{e}")
+                if crate::i18n::is_en() {
+                    format!("Failed to write data to remote: {e}")
+                } else {
+                    format!("向远端写入数据失败：{e}")
+                }
             } else {
-                format!("ssh 退出码 {}", output.status.code().unwrap_or(-1))
+                let code = output.status.code().unwrap_or(-1);
+                if crate::i18n::is_en() {
+                    format!("ssh exited with code {code}")
+                } else {
+                    format!("ssh 退出码 {code}")
+                }
             };
             return (host, Some(UploadOutcome::Failed(reason)));
         }
         if let Some(e) = write_err {
-            return (host, Some(UploadOutcome::Failed(format!("向远端写入数据失败：{e}"))));
+            let msg = if crate::i18n::is_en() {
+                format!("Failed to write data to remote: {e}")
+            } else {
+                format!("向远端写入数据失败：{e}")
+            };
+            return (host, Some(UploadOutcome::Failed(msg)));
         }
         let remote_path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if remote_path.is_empty() {
-            return (host, Some(UploadOutcome::Failed("远端未返回保存路径".to_owned())));
+            return (
+                host,
+                Some(UploadOutcome::Failed(
+                    crate::i18n::tr("远端未返回保存路径", "Remote did not return a saved path")
+                        .to_owned(),
+                )),
+            );
         }
         uploaded.push(remote_path);
     }
@@ -1034,11 +1091,19 @@ impl TincApp {
             UploadPayload::ImagePng(png) => {
                 let size = png.len() as u64;
                 if size > MAX_UPLOAD {
-                    self.show_notice(format!(
-                        "图片大小（{}）超过远端上传上限（{}）",
-                        format_size(size),
-                        format_size(MAX_UPLOAD)
-                    ));
+                    self.show_notice(if crate::i18n::is_en() {
+                        format!(
+                            "Image size ({}) exceeds remote upload limit ({})",
+                            format_size(size),
+                            format_size(MAX_UPLOAD)
+                        )
+                    } else {
+                        format!(
+                            "图片大小（{}）超过远端上传上限（{}）",
+                            format_size(size),
+                            format_size(MAX_UPLOAD)
+                        )
+                    });
                     return;
                 }
                 ("paste.png".to_owned(), 1, size)
@@ -1115,11 +1180,19 @@ impl TincApp {
                             if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
                                 self.paste_text_to_active(&text);
                             } else {
-                                self.show_notice(format!("剪贴板图片已保存至 {text}"));
+                                self.show_notice(if crate::i18n::is_en() {
+                                    format!("Clipboard image saved to {text}")
+                                } else {
+                                    format!("剪贴板图片已保存至 {text}")
+                                });
                             }
                         }
                         Err(err) => {
-                            self.show_notice(format!("保存剪贴板图片失败：{err}"));
+                            self.show_notice(if crate::i18n::is_en() {
+                                format!("Failed to save clipboard image: {err}")
+                            } else {
+                                format!("保存剪贴板图片失败：{err}")
+                            });
                         }
                     }
                 }
@@ -1164,7 +1237,11 @@ impl TincApp {
                             if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
                                 self.paste_text_to_active(&text);
                             } else {
-                                self.show_notice(format!("已上传至 {host}：{text}"));
+                                self.show_notice(if crate::i18n::is_en() {
+                                    format!("Uploaded to {host}: {text}")
+                                } else {
+                                    format!("已上传至 {host}：{text}")
+                                });
                             }
                         }
                         UploadOutcome::FallbackLocalFiles(files) => {
@@ -1179,7 +1256,11 @@ impl TincApp {
                         }
                         UploadOutcome::Cancelled => {}
                         UploadOutcome::Failed(err) => {
-                            self.show_notice(format!("上传到 {host} 失败：{err}"));
+                            self.show_notice(if crate::i18n::is_en() {
+                                format!("Failed to upload to {host}: {err}")
+                            } else {
+                                format!("上传到 {host} 失败：{err}")
+                            });
                         }
                     }
                 }

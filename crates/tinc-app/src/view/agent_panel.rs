@@ -2,6 +2,7 @@
 //! 全高贴左停靠在窗口左侧，使用 `p.frame_bg` 底色与 `1px` 右边线，顶部 `TOP_BAR` 留给红绿灯与
 //! 固定边栏开关按钮，其下为紧凑头部与双行紧凑窗格列表（行内浮动动作以图标按钮 + 工具提示呈现）。
 
+use crate::i18n::{is_en, tr};
 use std::f32::consts::PI;
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
@@ -75,9 +76,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             right_x = close.x - 6.0;
         } else {
             let filter_label = if app.agent_panel.agents_only {
-                "仅 Agent"
+                tr("仅 Agent", "Agents")
             } else {
-                "全部"
+                tr("全部", "All")
             };
             let fw = frame.measure(Font::ui(app.fonts.ui_small), filter_label);
             let pill_w = (fw + 12.0).ceil();
@@ -115,9 +116,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         }
 
         let title = if picking_target {
-            "选择目标发送"
+            tr("选择目标发送", "Select Target")
         } else {
-            "Agent 面板"
+            tr("Agent 面板", "Agent Panel")
         };
         let title_clip = Rect::new(
             header.x + PAD_X,
@@ -145,9 +146,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             .filter(|e| e.state == Some(StatusState::Working))
             .count();
         let badge_text = if blocked_cnt > 0 && !picking_target {
-            format!("{blocked_cnt} 待处理")
+            if is_en() { format!("{blocked_cnt} pending") } else { format!("{blocked_cnt} 待处理") }
         } else if working_cnt > 0 && !picking_target {
-            format!("{working_cnt} 运行")
+            if is_en() { format!("{working_cnt} active") } else { format!("{working_cnt} 运行") }
         } else {
             format!("{}", entries.len())
         };
@@ -202,9 +203,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             if entries.is_empty() {
                 let empty_row = Rect::new(list_rect.x + 4.0, list_rect.y, list_rect.w - 8.0, 32.0);
                 let msg = if app.agent_panel.agents_only {
-                    "暂无运行中的 Agent"
+                    tr("暂无运行中的 Agent", "No running Agents")
                 } else {
-                    "暂无终端窗格"
+                    tr("暂无终端窗格", "No terminal panes")
                 };
                 ui_text_small(frame, app, empty_row.x, empty_row, msg, p.text_muted, list_clip);
                 return;
@@ -485,33 +486,33 @@ fn draw_lock_icon(
 
 fn status_visual(p: &Palette, entry: &AgentPanelEntry) -> (Color, String) {
     if entry.ended {
-        return (p.text_dim, "已退出".to_owned());
+        return (p.text_dim, tr("已退出", "Exited").to_owned());
     }
     match (entry.state, entry.kind) {
         (Some(StatusState::Blocked), Some(StatusKind::Permission)) => {
-            (p.warning, "等待批准".to_owned())
+            (p.warning, tr("等待批准", "Approval").to_owned())
         }
         (Some(StatusState::Blocked), Some(StatusKind::Question)) => {
-            (p.warning, "等待回答".to_owned())
+            (p.warning, tr("等待回答", "Question").to_owned())
         }
-        (Some(StatusState::Blocked), Some(StatusKind::Auth)) => (p.warning, "等待认证".to_owned()),
-        (Some(StatusState::Blocked), None) => (p.warning, "等待处理".to_owned()),
-        (Some(StatusState::Error), _) => (p.error, "出错".to_owned()),
+        (Some(StatusState::Blocked), Some(StatusKind::Auth)) => (p.warning, tr("等待认证", "Auth").to_owned()),
+        (Some(StatusState::Blocked), None) => (p.warning, tr("等待处理", "Blocked").to_owned()),
+        (Some(StatusState::Error), _) => (p.error, tr("出错", "Error").to_owned()),
         (Some(StatusState::Working), _) => {
             let text = match entry.progress {
-                Some(pct) => format!("运行 {pct}%"),
-                None => "运行中".to_owned(),
+                Some(pct) => if is_en() { format!("Running {pct}%") } else { format!("运行 {pct}%") },
+                None => tr("运行中", "Running").to_owned(),
             };
             (p.accent, text)
         }
-        (Some(StatusState::Done), _) => (p.git_added, "已完成".to_owned()),
-        (Some(StatusState::Idle), _) => (p.text_dim, "空闲".to_owned()),
+        (Some(StatusState::Done), _) => (p.git_added, tr("已完成", "Done").to_owned()),
+        (Some(StatusState::Idle), _) => (p.text_dim, tr("空闲", "Idle").to_owned()),
         (None, _) => (
             if entry.is_active { p.accent } else { p.text_dim },
             if entry.is_active {
-                "当前".to_owned()
+                tr("当前", "Active").to_owned()
             } else {
-                "终端".to_owned()
+                tr("终端", "Terminal").to_owned()
             },
         ),
     }

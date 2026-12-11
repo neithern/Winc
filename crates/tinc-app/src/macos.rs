@@ -42,7 +42,7 @@ unsafe impl Send for DockMenu {}
 // SAFETY: 仅在主线程读取，不存在并发可变访问。
 unsafe impl Sync for DockMenu {}
 
-static DOCK_MENU: OnceLock<DockMenu> = OnceLock::new();
+static DOCK_MENU: Mutex<Option<DockMenu>> = Mutex::new(None);
 
 /// 系统交来要打开的文件、目录或 `ssh://` 链接时的回调。
 type OpenHandler = Box<dyn Fn(Vec<crate::app::OpenTarget>) + Send + Sync>;
@@ -535,9 +535,11 @@ pub fn install_menus(on_command: impl Fn(MenuCommand) + Send + Sync + 'static) {
         _cmd: Sel,
         _app: *mut AnyObject,
     ) -> *mut AnyObject {
-        DOCK_MENU.get().map_or(std::ptr::null_mut(), |menu| {
-            Retained::as_ptr(&menu.0).cast_mut()
-        })
+        DOCK_MENU
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|m| Retained::as_ptr(&m.0).cast_mut()))
+            .unwrap_or(std::ptr::null_mut())
     }
 
     let Some(delegate_cls) = AnyClass::get(DELEGATE) else {
@@ -579,6 +581,28 @@ pub fn install_menus(on_command: impl Fn(MenuCommand) + Send + Sync + 'static) {
             c"@@:@",
         );
 
+        build_main_menu();
+    }
+}
+
+/// 界面语言切换后原地重建 macOS 原生顶部菜单栏与程序坞菜单。
+pub fn rebuild_menus() {
+    if COMMAND_HANDLER.get().is_none() {
+        return;
+    }
+    // SAFETY: 仅在主线程事件循环中调用，且 `install_menus` 已完成委托方法注册。
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let Some(app) = app.as_ref() else {
+            return;
+        };
+        let main_menu: *mut AnyObject = msg_send![app, mainMenu];
+        if let Some(main_menu) = main_menu.as_ref() {
+            let count: isize = msg_send![main_menu, numberOfItems];
+            for i in (1..count).rev() {
+                let () = msg_send![main_menu, removeItemAtIndex: i];
+            }
+        }
         build_main_menu();
     }
 }
@@ -816,6 +840,8 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
 ///
 /// 只能在主线程调用，且 `MENU_ACTION` 已注册在应用委托类上。
 unsafe fn build_main_menu() {
+    use crate::i18n::tr;
+
     // SAFETY: 全部为 AppKit 主线程公开 API，指针均判空后使用。
     unsafe {
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
@@ -828,14 +854,20 @@ unsafe fn build_main_menu() {
             return;
         };
 
-        // 1. 本地化「Tinc」应用菜单（并将「关于」改绑到设置关于页）并在其后插入「设置… ⌘,」。
+        // 1. 本地化「Tinc」应用菜单（并将「关于」改绑到设置关于页），首次安装时插入「设置… ⌘,」，重建时原地更新标题。
         let app_item: *mut AnyObject = msg_send![main_menu, itemAtIndex: 0isize];
         if let Some(app_item) = app_item.as_ref() {
             let app_menu: *mut AnyObject = msg_send![app_item, submenu];
             if let Some(app_menu) = app_menu.as_ref() {
-                localize_app_menu(app_menu, app, delegate);
-                if let Some(settings) =
-                    make_cmd_item("设置…", MenuCommand::Settings, ",", MOD_COMMAND, delegate)
+                let has_settings = localize_app_menu(app_menu, app, delegate);
+                if !has_settings
+                    && let Some(settings) = make_cmd_item(
+                        tr("设置…", "Settings…"),
+                        MenuCommand::Settings,
+                        ",",
+                        MOD_COMMAND,
+                        delegate,
+                    )
                 {
                     let count: isize = msg_send![app_menu, numberOfItems];
                     let index = count.min(2);
@@ -851,15 +883,15 @@ unsafe fn build_main_menu() {
         // 2. 「Shell」菜单：按「新建 / 分屏 / 输入与 Agent / herdr-core / 关闭」分组整理。
         if let Some(menu) = new_menu("Shell") {
             // 新建
-            add_cmd_item(&menu, "新建标签", MenuCommand::NewTab, "t", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, "新建窗口", MenuCommand::NewWindow, "n", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("新建标签", "New Tab"), MenuCommand::NewTab, "t", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("新建窗口", "New Window"), MenuCommand::NewWindow, "n", MOD_COMMAND, delegate);
 
             // 分屏
             add_separator(&menu);
-            add_cmd_item(&menu, "向右拆分终端", MenuCommand::SplitRight, "d", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("向右拆分终端", "Split Right"), MenuCommand::SplitRight, "d", MOD_COMMAND, delegate);
             add_cmd_item(
                 &menu,
-                "向下拆分终端",
+                tr("向下拆分终端", "Split Down"),
                 MenuCommand::SplitDown,
                 "d",
                 MOD_COMMAND | MOD_SHIFT,
@@ -870,7 +902,7 @@ unsafe fn build_main_menu() {
             add_separator(&menu);
             add_cmd_item(
                 &menu,
-                "广播输入到所有窗格",
+                tr("广播输入到所有窗格", "Broadcast Input to All Panes"),
                 MenuCommand::ToggleBroadcastInput,
                 "i",
                 MOD_COMMAND | MOD_OPTION,
@@ -878,17 +910,17 @@ unsafe fn build_main_menu() {
             );
             if let Some(mi) = add_cmd_item(
                 &menu,
-                "锁定 / 解锁当前窗格",
+                tr("锁定 / 解锁当前窗格", "Lock / Unlock Current Pane"),
                 MenuCommand::ToggleLockPane,
                 "l",
                 MOD_COMMAND | MOD_SHIFT,
                 delegate,
             ) {
-                set_item_subtitle(&mi, "防止外部写入");
+                set_item_subtitle(&mi, tr("防止外部写入", "Prevent external writes"));
             }
             add_cmd_item(
                 &menu,
-                "发送选区 / 命令给 Agent",
+                tr("发送选区 / 命令给 Agent", "Send Selection / Command to Agent"),
                 MenuCommand::SendToAgent,
                 "e",
                 MOD_COMMAND | MOD_SHIFT,
@@ -898,10 +930,17 @@ unsafe fn build_main_menu() {
             // herdr-core
             add_separator(&menu);
             if let Some(hc_menu) = new_menu("herdr-core") {
-                add_cmd_item(&hc_menu, "附加到运行中终端…", MenuCommand::AttachHcMenu, "", 0, delegate);
                 add_cmd_item(
                     &hc_menu,
-                    "在远程机器新建终端…",
+                    tr("附加到运行中终端…", "Attach to Running Terminal…"),
+                    MenuCommand::AttachHcMenu,
+                    "",
+                    0,
+                    delegate,
+                );
+                add_cmd_item(
+                    &hc_menu,
+                    tr("在远程机器新建终端…", "New Terminal on Remote Machine…"),
                     MenuCommand::RemoteHcMachinesMenu,
                     "",
                     0,
@@ -912,10 +951,10 @@ unsafe fn build_main_menu() {
 
             // 关闭
             add_separator(&menu);
-            add_cmd_item(&menu, "关闭窗格", MenuCommand::ClosePane, "w", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("关闭窗格", "Close Pane"), MenuCommand::ClosePane, "w", MOD_COMMAND, delegate);
             add_cmd_item(
                 &menu,
-                "关闭窗口",
+                tr("关闭窗口", "Close Window"),
                 MenuCommand::CloseWindow,
                 "w",
                 MOD_COMMAND | MOD_SHIFT,
@@ -925,31 +964,33 @@ unsafe fn build_main_menu() {
         }
 
         // 3. 「编辑」菜单。
-        if let Some(menu) = new_menu("编辑") {
-            add_cmd_item(&menu, "复制", MenuCommand::Copy, "c", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, "粘贴", MenuCommand::Paste, "v", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, "全选", MenuCommand::SelectAll, "a", MOD_COMMAND, delegate);
+        let edit_title = tr("编辑", "Edit");
+        if let Some(menu) = new_menu(edit_title) {
+            add_cmd_item(&menu, tr("复制", "Copy"), MenuCommand::Copy, "c", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("粘贴", "Paste"), MenuCommand::Paste, "v", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("全选", "Select All"), MenuCommand::SelectAll, "a", MOD_COMMAND, delegate);
             add_separator(&menu);
-            add_cmd_item(&menu, "查找…", MenuCommand::Find, "f", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, "清屏", MenuCommand::Clear, "k", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("查找…", "Find…"), MenuCommand::Find, "f", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("清屏", "Clear"), MenuCommand::Clear, "k", MOD_COMMAND, delegate);
             add_separator(&menu);
-            add_responder_item(&menu, "开始听写…", sel!(startDictation:), "", 0);
+            add_responder_item(&menu, tr("开始听写…", "Start Dictation…"), sel!(startDictation:), "", 0);
             add_responder_item(
                 &menu,
-                "表情与符号",
+                tr("表情与符号", "Emoji & Symbols"),
                 sel!(orderFrontCharacterPalette:),
                 " ",
                 MOD_CONTROL | MOD_COMMAND,
             );
-            append_submenu(main_menu, "编辑", &menu);
+            append_submenu(main_menu, edit_title, &menu);
         }
 
         // 4. 「视图」菜单：按「面板与关注 / 标签与窗格 / 命令与输出 / 显示缩放」分组整理。
-        if let Some(menu) = new_menu("视图") {
+        let view_title = tr("视图", "View");
+        if let Some(menu) = new_menu(view_title) {
             // 面板与关注
             add_cmd_item(
                 &menu,
-                "Agent 面板",
+                tr("Agent 面板", "Agent Panel"),
                 MenuCommand::ToggleAgentPanel,
                 "a",
                 MOD_COMMAND | MOD_SHIFT,
@@ -957,7 +998,7 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(
                 &menu,
-                "跳到需要关注的终端",
+                tr("跳到需要关注的终端", "Jump to Terminal Needing Attention"),
                 MenuCommand::NextAttention,
                 ".",
                 MOD_COMMAND | MOD_SHIFT,
@@ -965,7 +1006,7 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(
                 &menu,
-                "显示 / 隐藏下拉终端",
+                tr("显示 / 隐藏下拉终端", "Show / Hide Quick Terminal"),
                 MenuCommand::ToggleQuickTerminal,
                 "",
                 0,
@@ -976,7 +1017,7 @@ unsafe fn build_main_menu() {
             add_separator(&menu);
             add_cmd_item(
                 &menu,
-                "上一个标签",
+                tr("上一个标签", "Previous Tab"),
                 MenuCommand::PrevTab,
                 "[",
                 MOD_COMMAND | MOD_SHIFT,
@@ -984,7 +1025,7 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(
                 &menu,
-                "下一个标签",
+                tr("下一个标签", "Next Tab"),
                 MenuCommand::NextTab,
                 "]",
                 MOD_COMMAND | MOD_SHIFT,
@@ -992,16 +1033,17 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(
                 &menu,
-                "放大 / 还原当前窗格",
+                tr("放大 / 还原当前窗格", "Zoom / Restore Current Pane"),
                 MenuCommand::ToggleZoomPane,
                 "\r",
                 MOD_COMMAND | MOD_SHIFT,
                 delegate,
             );
-            if let Some(pane_menu) = new_menu("切换窗格") {
+            let switch_pane_title = tr("切换窗格", "Switch Pane");
+            if let Some(pane_menu) = new_menu(switch_pane_title) {
                 add_cmd_item(
                     &pane_menu,
-                    "上一个窗格",
+                    tr("上一个窗格", "Previous Pane"),
                     MenuCommand::PrevPane,
                     "[",
                     MOD_COMMAND,
@@ -1009,7 +1051,7 @@ unsafe fn build_main_menu() {
                 );
                 add_cmd_item(
                     &pane_menu,
-                    "下一个窗格",
+                    tr("下一个窗格", "Next Pane"),
                     MenuCommand::NextPane,
                     "]",
                     MOD_COMMAND,
@@ -1018,7 +1060,7 @@ unsafe fn build_main_menu() {
                 add_separator(&pane_menu);
                 add_cmd_item(
                     &pane_menu,
-                    "切换到左侧窗格",
+                    tr("切换到左侧窗格", "Focus Left Pane"),
                     MenuCommand::FocusPaneLeft,
                     "\u{F702}",
                     MOD_COMMAND | MOD_OPTION,
@@ -1026,7 +1068,7 @@ unsafe fn build_main_menu() {
                 );
                 add_cmd_item(
                     &pane_menu,
-                    "切换到右侧窗格",
+                    tr("切换到右侧窗格", "Focus Right Pane"),
                     MenuCommand::FocusPaneRight,
                     "\u{F703}",
                     MOD_COMMAND | MOD_OPTION,
@@ -1034,7 +1076,7 @@ unsafe fn build_main_menu() {
                 );
                 add_cmd_item(
                     &pane_menu,
-                    "切换到上方窗格",
+                    tr("切换到上方窗格", "Focus Upper Pane"),
                     MenuCommand::FocusPaneUp,
                     "\u{F700}",
                     MOD_COMMAND | MOD_OPTION,
@@ -1042,20 +1084,20 @@ unsafe fn build_main_menu() {
                 );
                 add_cmd_item(
                     &pane_menu,
-                    "切换到下方窗格",
+                    tr("切换到下方窗格", "Focus Lower Pane"),
                     MenuCommand::FocusPaneDown,
                     "\u{F701}",
                     MOD_COMMAND | MOD_OPTION,
                     delegate,
                 );
-                append_submenu(&menu, "切换窗格", &pane_menu);
+                append_submenu(&menu, switch_pane_title, &pane_menu);
             }
 
             // 命令与输出
             add_separator(&menu);
             add_cmd_item(
                 &menu,
-                "上一个命令",
+                tr("上一个命令", "Previous Command"),
                 MenuCommand::PrevBlock,
                 "\u{F700}",
                 MOD_COMMAND,
@@ -1063,7 +1105,7 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(
                 &menu,
-                "下一个命令",
+                tr("下一个命令", "Next Command"),
                 MenuCommand::NextBlock,
                 "\u{F701}",
                 MOD_COMMAND,
@@ -1071,7 +1113,7 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(
                 &menu,
-                "折叠输出",
+                tr("折叠输出", "Fold Output"),
                 MenuCommand::FoldOutput,
                 "[",
                 MOD_COMMAND | MOD_OPTION,
@@ -1079,7 +1121,7 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(
                 &menu,
-                "展开输出",
+                tr("展开输出", "Unfold Output"),
                 MenuCommand::UnfoldOutput,
                 "]",
                 MOD_COMMAND | MOD_OPTION,
@@ -1088,47 +1130,54 @@ unsafe fn build_main_menu() {
 
             // 显示缩放
             add_separator(&menu);
-            add_cmd_item(&menu, "放大", MenuCommand::ZoomIn, "=", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, "缩小", MenuCommand::ZoomOut, "-", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, "实际大小", MenuCommand::ZoomReset, "0", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("放大", "Zoom In"), MenuCommand::ZoomIn, "=", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("缩小", "Zoom Out"), MenuCommand::ZoomOut, "-", MOD_COMMAND, delegate);
+            add_cmd_item(&menu, tr("实际大小", "Actual Size"), MenuCommand::ZoomReset, "0", MOD_COMMAND, delegate);
 
-            append_submenu(main_menu, "视图", &menu);
+            append_submenu(main_menu, view_title, &menu);
         }
 
         // 5. 「窗口」菜单（交给 AppKit 自动维护窗口列表）。
-        if let Some(menu) = new_menu("窗口") {
+        let window_title = tr("窗口", "Window");
+        if let Some(menu) = new_menu(window_title) {
             add_responder_item(
                 &menu,
-                "进入全屏幕",
+                tr("进入全屏幕", "Enter Full Screen"),
                 sel!(toggleFullScreen:),
                 "f",
                 MOD_CONTROL | MOD_COMMAND,
             );
-            add_responder_item(&menu, "最小化", sel!(performMiniaturize:), "m", MOD_COMMAND);
-            add_responder_item(&menu, "缩放", sel!(performZoom:), "", 0);
+            add_responder_item(&menu, tr("最小化", "Minimize"), sel!(performMiniaturize:), "m", MOD_COMMAND);
+            add_responder_item(&menu, tr("缩放", "Zoom"), sel!(performZoom:), "", 0);
             add_separator(&menu);
-            add_responder_item(&menu, "全部前置", sel!(arrangeInFront:), "", 0);
-            append_submenu(main_menu, "窗口", &menu);
+            add_responder_item(&menu, tr("全部前置", "Bring All to Front"), sel!(arrangeInFront:), "", 0);
+            append_submenu(main_menu, window_title, &menu);
             let () = msg_send![app, setWindowsMenu: &*menu];
         }
 
         // 6. 「帮助」菜单。
-        if let Some(menu) = new_menu("帮助") {
-            add_cmd_item(&menu, "快捷键…", MenuCommand::Shortcuts, "", 0, delegate);
-            add_cmd_item(&menu, "关于 Tinc", MenuCommand::About, "", 0, delegate);
-            append_submenu(main_menu, "帮助", &menu);
+        let help_title = tr("帮助", "Help");
+        if let Some(menu) = new_menu(help_title) {
+            add_cmd_item(&menu, tr("快捷键…", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, "", 0, delegate);
+            add_cmd_item(&menu, tr("关于 Tinc", "About Tinc"), MenuCommand::About, "", 0, delegate);
+            append_submenu(main_menu, help_title, &menu);
             let () = msg_send![app, setHelpMenu: &*menu];
         }
 
         // 7. 程序坞菜单：「新建窗口」。
         if let Some(dock) = new_menu("") {
-            add_cmd_item(&dock, "新建窗口", MenuCommand::NewWindow, "", 0, delegate);
-            let _ = DOCK_MENU.set(DockMenu(dock));
+            add_cmd_item(&dock, tr("新建窗口", "New Window"), MenuCommand::NewWindow, "", 0, delegate);
+            if let Ok(mut guard) = DOCK_MENU.lock() {
+                *guard = Some(DockMenu(dock));
+            }
         }
     }
 }
 
-unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &AnyObject) {
+unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &AnyObject) -> bool {
+    use crate::i18n::tr;
+
+    let mut has_settings = false;
     // SAFETY: 在主线程遍历 `winit` 默认生成的应用菜单并替换标题，同时将标准「关于」改绑为打开设置关于页。
     unsafe {
         let services: *mut AnyObject = msg_send![app, servicesMenu];
@@ -1141,20 +1190,30 @@ unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &An
             let submenu: *mut AnyObject = msg_send![item, submenu];
             let action: Option<Sel> = msg_send![item, action];
             let action_name = action.and_then(|s| s.name().to_str().ok());
+            let tag: isize = msg_send![item, tag];
             let title = if !submenu.is_null() && submenu == services {
-                Some("服务")
+                Some(tr("服务", "Services"))
+            } else if action_name == Some("tincMenuCommand:") {
+                match MenuCommand::from_tag(tag) {
+                    Some(MenuCommand::About) => Some(tr("关于 Tinc", "About Tinc")),
+                    Some(MenuCommand::Settings) => {
+                        has_settings = true;
+                        Some(tr("设置…", "Settings…"))
+                    }
+                    _ => None,
+                }
             } else {
                 match action_name {
                     Some("orderFrontStandardAboutPanel:") => {
                         let () = msg_send![item, setTarget: delegate];
                         let () = msg_send![item, setAction: Sel::register(MENU_ACTION)];
                         let () = msg_send![item, setTag: MenuCommand::About.to_tag()];
-                        Some("关于 Tinc")
+                        Some(tr("关于 Tinc", "About Tinc"))
                     }
-                    Some("hide:") => Some("隐藏 Tinc"),
-                    Some("hideOtherApplications:") => Some("隐藏其他"),
-                    Some("unhideAllApplications:") => Some("全部显示"),
-                    Some("terminate:") => Some("退出 Tinc"),
+                    Some("hide:") => Some(tr("隐藏 Tinc", "Hide Tinc")),
+                    Some("hideOtherApplications:") => Some(tr("隐藏其他", "Hide Others")),
+                    Some("unhideAllApplications:") => Some(tr("全部显示", "Show All")),
+                    Some("terminate:") => Some(tr("退出 Tinc", "Quit Tinc")),
                     _ => None,
                 }
             };
@@ -1163,6 +1222,7 @@ unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &An
             }
         }
     }
+    has_settings
 }
 
 unsafe fn append_submenu(main_menu: &AnyObject, title: &str, submenu: &AnyObject) {

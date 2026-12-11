@@ -1,5 +1,6 @@
 //! `herdr-core`（`hc`）后端接入、远端机器/会话选择器与 `ssh://` 打开逻辑。
 
+use crate::i18n::{is_en, tr};
 use super::*;
 
 impl TincApp {
@@ -127,9 +128,7 @@ impl TincApp {
                                 .unwrap_or_default();
                             let fallback_ssh = removed.and_then(|hp| hp.fallback_ssh);
                             if let Some(ssh_args) = fallback_ssh {
-                                self.error = Some(format!(
-                                    "herdr-core 远端启动失败，已回退本地 ssh：{msg}"
-                                ));
+                                self.error = Some(if is_en() { format!("herdr-core remote launch failed; fell back to local ssh: {msg}") } else { format!("herdr-core 远端启动失败，已回退本地 ssh：{msg}") });
                                 let (launch_args, control_path) =
                                     paste::ssh_args_with_control(&ssh_args);
                                 let display_host = ssh_args
@@ -171,9 +170,7 @@ impl TincApp {
                                     });
                                 }
                             } else {
-                                self.error = Some(format!(
-                                    "herdr-core 启动失败，已回退本地终端：{msg}"
-                                ));
+                                self.error = Some(if is_en() { format!("herdr-core launch failed; fell back to local terminal: {msg}") } else { format!("herdr-core 启动失败，已回退本地终端：{msg}") });
                                 let cwd = self
                                     .pane_by_id(pane_id)
                                     .map(|p| p.cwd.clone())
@@ -265,7 +262,7 @@ impl TincApp {
                     }
                     match check {
                         hc::HcExitCheck::Live if quick => {
-                            self.error = Some(format!("重新附加 herdr-core 终端 {addr} 失败"));
+                            self.error = Some(if is_en() { format!("Failed to reattach herdr-core terminal {addr}") } else { format!("重新附加 herdr-core 终端 {addr} 失败") });
                             self.hc_panes.remove(&pane_id);
                             self.close_pane_by_id(pane_id);
                         }
@@ -287,7 +284,7 @@ impl TincApp {
                             if let Some(hp) = self.hc_panes.get_mut(&pane_id) {
                                 hp.lost = true;
                             }
-                            self.error = Some(format!("等待 herdr-core 重连（{addr}）：{msg}"));
+                            self.error = Some(if is_en() { format!("Waiting for herdr-core reconnect ({addr}): {msg}") } else { format!("等待 herdr-core 重连（{addr}）：{msg}") });
                             hc::spawn_check_exit(
                                 self.hc_config.clone(),
                                 pane_id,
@@ -309,7 +306,7 @@ impl TincApp {
                         self.show_hc_attach_menu(anchor);
                     }
                     Err(msg) => {
-                        self.error = Some(format!("获取 herdr-core 终端列表失败：{msg}"));
+                        self.error = Some(if is_en() { format!("Failed to list herdr-core terminals: {msg}") } else { format!("获取 herdr-core 终端列表失败：{msg}") });
                     }
                 },
                 hc::HcEvent::MachinesListed { anchor, result } => match result {
@@ -318,7 +315,7 @@ impl TincApp {
                         self.show_hc_machines_menu(anchor);
                     }
                     Err(msg) => {
-                        self.error = Some(format!("获取 herdr-core 远程机器列表失败：{msg}"));
+                        self.error = Some(if is_en() { format!("Failed to list herdr-core remote machines: {msg}") } else { format!("获取 herdr-core 远程机器列表失败：{msg}") });
                     }
                 },
                 hc::HcEvent::Installed { result } => {
@@ -326,8 +323,8 @@ impl TincApp {
                     self.settings.refresh_hc_status(&self.hc_config, false);
                     self.hc_available = self.settings.hc_bin_path.is_some();
                     self.settings.hc_install_notice = Some(match result {
-                        Ok(dir) => (format!("已安装至 {dir}，新建终端将自动生效"), false),
-                        Err(err) => (format!("安装失败：{err}"), true),
+                        Ok(dir) => (if is_en() { format!("Installed to {dir}; applies to new terminals") } else { format!("已安装至 {dir}，新建终端将自动生效") }, false),
+                        Err(err) => (if is_en() { format!("Installation failed: {err}") } else { format!("安装失败：{err}") }, true),
                     });
                 }
             }
@@ -433,7 +430,7 @@ impl TincApp {
         self.hc_available = hc::is_available(&self.hc_config);
         if !self.hc_available {
             self.error = Some(
-                "未找到 hc（herdr-core）可执行文件，请先安装或在 hc.json 中配置路径".to_owned(),
+                tr("未找到 hc（herdr-core）可执行文件，请先安装或在 hc.json 中配置路径", "hc (herdr-core) binary not found; install it or set its path in hc.json").to_owned(),
             );
             self.request_redraw();
             return;
@@ -477,7 +474,7 @@ impl TincApp {
         let mut entries: Vec<PopupEntry> = Vec::new();
         if self.hc_live_cache.is_empty() {
             entries.push(PopupEntry::Item {
-                title: Cow::Borrowed("当前没有运行中的 herdr-core 终端"),
+                title: Cow::Borrowed(tr("当前没有运行中的 herdr-core 终端", "No running herdr-core terminals")),
                 command: MenuCommand::AttachHcMenu,
                 enabled: false,
                 checked: false,
@@ -553,7 +550,7 @@ impl TincApp {
             if self.active >= self.tabs.len() {
                 self.active = self.tabs.len().saturating_sub(1);
             }
-            self.error = Some(format!("附加 herdr-core 终端 {addr} 失败"));
+            self.error = Some(if is_en() { format!("Failed to attach herdr-core terminal {addr}") } else { format!("附加 herdr-core 终端 {addr} 失败") });
         }
         self.sync_terminal_sizes();
         self.save_state();
@@ -565,7 +562,7 @@ impl TincApp {
         self.hc_available = hc::is_available(&self.hc_config);
         if !self.hc_available {
             self.error = Some(
-                "未找到 hc（herdr-core）可执行文件，请先安装或在 hc.json 中配置路径".to_owned(),
+                tr("未找到 hc（herdr-core）可执行文件，请先安装或在 hc.json 中配置路径", "hc (herdr-core) binary not found; install it or set its path in hc.json").to_owned(),
             );
             self.request_redraw();
             return;
@@ -595,7 +592,7 @@ impl TincApp {
         let mut entries: Vec<PopupEntry> = Vec::new();
         if self.hc_machines_cache.is_empty() {
             entries.push(PopupEntry::Item {
-                title: Cow::Borrowed("尚未添加远程机器（可在终端运行 hc machine add <host>）"),
+                title: Cow::Borrowed(tr("尚未添加远程机器（可在终端运行 hc machine add <host>）", "No remote machines added (run hc machine add <host>)")),
                 command: MenuCommand::RemoteHcMachinesMenu,
                 enabled: false,
                 checked: false,
@@ -603,8 +600,8 @@ impl TincApp {
         } else {
             for (i, m) in self.hc_machines_cache.iter().enumerate() {
                 let state_text = match m.state.as_str() {
-                    "connected" => "已连接",
-                    "connecting" => "连接中",
+                    "connected" => tr("已连接", "connected"),
+                    "connecting" => tr("连接中", "connecting"),
                     "" => "",
                     other => other,
                 };

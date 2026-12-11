@@ -230,7 +230,11 @@ impl TincShell {
                     fs
                 }
                 Err(err) => {
-                    eprintln!("tinc: 无法初始化字体系统：{err}");
+                    if crate::i18n::is_en() {
+                        eprintln!("tinc: failed to initialize font system: {err}");
+                    } else {
+                        eprintln!("tinc: 无法初始化字体系统：{err}");
+                    }
                     if self.windows.is_empty() {
                         event_loop.exit();
                     }
@@ -331,7 +335,11 @@ impl TincShell {
                 Some(key)
             }
             Err(err) => {
-                eprintln!("tinc: 无法创建窗口：{err}");
+                if crate::i18n::is_en() {
+                    eprintln!("tinc: failed to create window: {err}");
+                } else {
+                    eprintln!("tinc: 无法创建窗口：{err}");
+                }
                 if self.windows.is_empty() {
                     event_loop.exit();
                 }
@@ -350,8 +358,14 @@ impl TincShell {
             return;
         };
         let hotkey_changed = self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
+        let language_changed = self.config.language != config.language;
         self.config = config.clone();
         self.prefs = prefs.clone();
+        if language_changed {
+            crate::i18n::apply_choice(config.language);
+            #[cfg(target_os = "macos")]
+            crate::macos::rebuild_menus();
+        }
         #[cfg(target_os = "macos")]
         if hotkey_changed {
             crate::macos::update_quick_hotkey(prefs.quick_terminal_hotkey);
@@ -447,7 +461,11 @@ impl TincShell {
             {
                 return Ok(Some(id));
             }
-            return Err(format!("未找到标签为 '{tag}' 的窗格"));
+            return Err(if crate::i18n::is_en() {
+                format!("No pane found with tag '{tag}'")
+            } else {
+                format!("未找到标签为 '{tag}' 的窗格")
+            });
         }
         Ok(None)
     }
@@ -472,7 +490,7 @@ impl TincShell {
                     self.spawn_window(event_loop);
                 }
                 let Some(app) = self.target_window_mut() else {
-                    let _ = reply.send(crate::ipc::json_error("无可用窗口"));
+                    let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("无可用窗口", "No window available")));
                     return;
                 };
                 let pane = app.ipc_new_tab(cwd.as_deref(), cmd.as_deref(), tag.as_deref());
@@ -502,7 +520,7 @@ impl TincShell {
                     self.target_window_mut()
                 };
                 let Some(app) = target else {
-                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
                     return;
                 };
                 let resp = match app.ipc_split_pane(
@@ -541,7 +559,7 @@ impl TincShell {
                     self.target_window_mut()
                 };
                 let Some(app) = target else {
-                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
                     return;
                 };
                 if let Some(cond) = wait {
@@ -600,7 +618,7 @@ impl TincShell {
                         self.target_window_mut()
                     };
                     let Some(app) = target else {
-                        let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                        let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
                         return;
                     };
                     app.ipc_wait_pane(resolved, until, timeout_ms, reply);
@@ -614,7 +632,7 @@ impl TincShell {
                         .find(|s| s.app.ipc_has_pane(id))
                         .map(|s| &mut s.app)
                     else {
-                        let _ = reply.send(crate::ipc::json_error(&format!("未找到窗格 {id}")));
+                        let _ = reply.send(crate::ipc::json_error(&if crate::i18n::is_en() { format!("Pane {id} not found") } else { format!("未找到窗格 {id}") }));
                         return;
                     };
                     app.ipc_wait_pane(Some(id), until, timeout_ms, reply);
@@ -622,7 +640,7 @@ impl TincShell {
                 }
                 for &id in &resolved_ids {
                     if !self.windows.iter().any(|s| s.app.ipc_has_pane(id)) {
-                        let _ = reply.send(crate::ipc::json_error(&format!("未找到窗格 {id}")));
+                        let _ = reply.send(crate::ipc::json_error(&if crate::i18n::is_en() { format!("Pane {id} not found") } else { format!("未找到窗格 {id}") }));
                         return;
                     }
                 }
@@ -699,7 +717,7 @@ impl TincShell {
                     self.windows.first().map(|s| &s.app)
                 };
                 let Some(app) = target else {
-                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
                     return;
                 };
                 let resp = if last_command {
@@ -722,7 +740,7 @@ impl TincShell {
                 let resolved = match self.resolve_ipc_pane(pane, tag.as_deref()) {
                     Ok(Some(id)) => id,
                     Ok(None) => {
-                        let _ = reply.send(crate::ipc::json_error("请指定目标窗格或标签"));
+                        let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("请指定目标窗格或标签", "Please specify a target pane or tag")));
                         return;
                     }
                     Err(err) => {
@@ -732,7 +750,7 @@ impl TincShell {
                 };
                 let Some(pos) = self.windows.iter().position(|s| s.app.ipc_has_pane(resolved))
                 else {
-                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
                     return;
                 };
                 let key = self.windows[pos].key;
@@ -760,7 +778,7 @@ impl TincShell {
                     self.target_window_mut()
                 };
                 let Some(app) = target else {
-                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
                     return;
                 };
                 let resp = match app.ipc_close_pane(resolved) {
@@ -779,7 +797,7 @@ impl TincShell {
                     self.target_window_mut()
                 };
                 let Some(app) = target else {
-                    let _ = reply.send(crate::ipc::json_error("未找到目标窗格"));
+                    let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
                     return;
                 };
                 let resp = match app.ipc_set_tag(pane, &tag) {
@@ -1080,13 +1098,18 @@ pub fn run() {
     let config = crate::paths::config_path()
         .and_then(|path| Config::reload_from(&path).map(|(c, _)| c))
         .unwrap_or_default();
+    crate::i18n::apply_choice(config.language);
     let themes_dir = crate::paths::themes_dir();
     let (themes, _) = Themes::load(themes_dir.as_deref());
     let themes = Arc::new(themes);
     let event_loop = match EventLoop::<TincEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(err) => {
-            eprintln!("tinc: 无法创建事件循环：{err}");
+            if crate::i18n::is_en() {
+                eprintln!("tinc: failed to create event loop: {err}");
+            } else {
+                eprintln!("tinc: 无法创建事件循环：{err}");
+            }
             return;
         }
     };
@@ -1105,6 +1128,10 @@ pub fn run() {
     });
     let mut shell = TincShell::new(event_loop.create_proxy(), config, themes);
     if let Err(err) = event_loop.run_app(&mut shell) {
-        eprintln!("tinc: 事件循环异常退出：{err}");
+        if crate::i18n::is_en() {
+            eprintln!("tinc: event loop exited abnormally: {err}");
+        } else {
+            eprintln!("tinc: 事件循环异常退出：{err}");
+        }
     }
 }

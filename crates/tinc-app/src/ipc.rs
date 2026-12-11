@@ -360,31 +360,54 @@ pub fn send_request(payload: &str) -> Result<String, String> {
 #[cfg(unix)]
 pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Result<String, String> {
     let sock = resolve_client_socket()?;
-    let mut stream = UnixStream::connect(&sock)
-        .map_err(|e| format!("无法连接到 Tinc 实例（{}）：{e}", sock.display()))?;
+    let mut stream = UnixStream::connect(&sock).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to connect to Tinc instance ({}): {e}", sock.display())
+        } else {
+            format!("无法连接到 Tinc 实例（{}）：{e}", sock.display())
+        }
+    })?;
     let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     stream
         .write_all(payload.as_bytes())
         .and_then(|_| stream.write_all(b"\n"))
         .and_then(|_| stream.flush())
-        .map_err(|e| format!("发送请求失败：{e}"))?;
+        .map_err(|e| {
+            if crate::i18n::is_en() {
+                format!("Failed to send request: {e}")
+            } else {
+                format!("发送请求失败：{e}")
+            }
+        })?;
     let mut line = String::new();
     let mut reader = BufReader::new(&stream);
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("读取响应失败：{e}"))?;
+    reader.read_line(&mut line).map_err(|e| {
+        if crate::i18n::is_en() {
+            format!("Failed to read response: {e}")
+        } else {
+            format!("读取响应失败：{e}")
+        }
+    })?;
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 #[cfg(not(unix))]
 pub fn send_request(_payload: &str) -> Result<String, String> {
-    Err("当前平台暂不支持本地 IPC 控制".to_owned())
+    Err(crate::i18n::tr(
+        "当前平台暂不支持本地 IPC 控制",
+        "Local IPC control is not supported on this platform",
+    )
+    .to_owned())
 }
 
 #[cfg(not(unix))]
 pub fn send_request_with_timeout(_payload: &str, _read_timeout: Duration) -> Result<String, String> {
-    Err("当前平台暂不支持本地 IPC 控制".to_owned())
+    Err(crate::i18n::tr(
+        "当前平台暂不支持本地 IPC 控制",
+        "Local IPC control is not supported on this platform",
+    )
+    .to_owned())
 }
 
 #[cfg(unix)]
@@ -402,7 +425,11 @@ fn resolve_client_socket() -> Result<PathBuf, String> {
             return Ok(p);
         }
     }
-    Err("未找到正在运行的 Tinc 实例（请先启动 Tinc，或在 Tinc 终端内运行）".to_owned())
+    Err(crate::i18n::tr(
+        "未找到正在运行的 Tinc 实例（请先启动 Tinc，或在 Tinc 终端内运行）",
+        "No running Tinc instance found (launch Tinc first, or run inside a Tinc terminal)",
+    )
+    .to_owned())
 }
 
 /// 构造错误 JSON 响应。

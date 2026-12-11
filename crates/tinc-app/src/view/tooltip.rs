@@ -1,6 +1,7 @@
 //! 悬停工具提示模块（独立于编辑器业务，对齐 Winc `view/tooltip.rs` 样式与动画节奏）：
 //! 统一处理顶栏按钮、设置页按钮的延迟淡入与离开平滑淡出，以及 `⌘+悬停` 链接地址与标签状态提示卡。
 
+use crate::i18n::tr;
 use cpui_render::{Font, Frame, Rect};
 use winc_pty::protocol::{ProgramStatus, StatusKind, StatusState};
 
@@ -24,9 +25,9 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         let lh = app.fonts.terminal_line_height;
         let anchor = Rect::new(app.mouse.0 - 8.0, app.mouse.1 - lh * 0.5, 16.0, lh);
         let hint = if cfg!(target_os = "macos") {
-            "⌘ 点击打开"
+            tr("⌘ 点击打开", "⌘+Click to open")
         } else {
-            "Ctrl+点击打开"
+            tr("Ctrl+点击打开", "Ctrl+Click to open")
         };
         draw_card(app, frame, anchor, &link.label, Some(hint), 1.0);
         return;
@@ -90,14 +91,14 @@ fn format_status_tip(status: &ProgramStatus) -> String {
         parts.push(app.to_owned());
     }
     let state_text = match (status.state, status.kind) {
-        (StatusState::Blocked, Some(StatusKind::Permission)) => "等待批准",
-        (StatusState::Blocked, Some(StatusKind::Question)) => "等待回答",
-        (StatusState::Blocked, Some(StatusKind::Auth)) => "等待认证",
-        (StatusState::Blocked, None) => "等待处理",
-        (StatusState::Error, _) => "出错",
-        (StatusState::Working, _) => "运行中",
-        (StatusState::Done, _) => "已完成",
-        (StatusState::Idle, _) => "空闲",
+        (StatusState::Blocked, Some(StatusKind::Permission)) => tr("等待批准", "Waiting for approval"),
+        (StatusState::Blocked, Some(StatusKind::Question)) => tr("等待回答", "Waiting for answer"),
+        (StatusState::Blocked, Some(StatusKind::Auth)) => tr("等待认证", "Waiting for auth"),
+        (StatusState::Blocked, None) => tr("等待处理", "Waiting for action"),
+        (StatusState::Error, _) => tr("出错", "Error"),
+        (StatusState::Working, _) => tr("运行中", "Running"),
+        (StatusState::Done, _) => tr("已完成", "Done"),
+        (StatusState::Idle, _) => tr("空闲", "Idle"),
     };
     if let Some(pct) = status.progress {
         parts.push(format!("{state_text} {pct}%"));
