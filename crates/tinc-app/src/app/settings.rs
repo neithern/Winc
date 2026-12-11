@@ -19,8 +19,8 @@ use crate::field::TextField;
 use crate::menu::{MenuCommand, PopupEntry};
 use crate::theme::{CODE_FONT, Themes, UI_FONT};
 
-/// 「关于」页应用图标逐层出现的时长（与 Winc `LOGO_BUILD` 一致）。
-pub(crate) const LOGO_BUILD: Duration = Duration::from_millis(1100);
+/// 「关于」页应用图标由「Ti」变形为斜放 T 主图标的动效时长。
+pub(crate) const LOGO_BUILD: Duration = Duration::from_millis(1450);
 
 /// 界面缩放档位（百分比）。
 pub(crate) const ZOOM_STEPS: [u16; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
