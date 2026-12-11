@@ -130,6 +130,22 @@ impl TincApp {
                                 self.error = Some(format!(
                                     "herdr-core 远端启动失败，已回退本地 ssh：{msg}"
                                 ));
+                                let (launch_args, control_path) =
+                                    paste::ssh_args_with_control(&ssh_args);
+                                let display_host = ssh_args
+                                    .iter()
+                                    .rev()
+                                    .find(|a| !a.starts_with('-'))
+                                    .cloned()
+                                    .unwrap_or_else(|| "remote".to_owned());
+                                self.pane_ssh.insert(
+                                    pane_id,
+                                    paste::SshSession {
+                                        ssh_args,
+                                        display_host,
+                                        control_path,
+                                    },
+                                );
                                 let scrollback =
                                     self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
                                 let size = self
@@ -137,7 +153,7 @@ impl TincApp {
                                     .map_or_else(|| self.default_grid_size(), |p| p.size);
                                 let env = local_env(&self.config, self.window_key, pane_id);
                                 let args =
-                                    ssh_args.into_iter().map(String::into_bytes).collect();
+                                    launch_args.into_iter().map(String::into_bytes).collect();
                                 if let Some(client) = &self.client {
                                     client.send(&ToHelper::Spawn {
                                         tab: pane_id,

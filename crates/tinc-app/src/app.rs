@@ -14,6 +14,7 @@ pub(crate) mod layout;
 use layout::{PaneDir, SplitAxis, SplitDivider, TabLayout};
 mod menu_ops;
 mod mouse;
+pub(crate) mod paste;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
 pub mod settings;
 /// 独立会话状态持久化（`state.json`）。
@@ -166,6 +167,7 @@ pub(crate) struct PendingSpawn {
     pub split_into: Option<(u16, SplitAxis)>,
     pub shell: Option<(String, Vec<String>)>,
     pub tag: Option<String>,
+    pub ssh_session: Option<paste::SshSession>,
 }
 
 /// 终端网格左右与底部留白（逻辑像素）。
@@ -274,6 +276,8 @@ pub(crate) enum HeaderHit {
     FindBar,
     /// 关闭底部浮动错误提示条的按钮。
     DismissError,
+    /// 取消正在进行的 SSH 远端文件上传。
+    CancelUpload,
 }
 
 /// 正在进行的鼠标拖动。
@@ -559,6 +563,16 @@ pub struct TincApp {
     hc_machines_cache: Vec<hc::HcMachine>,
     /// 最近一次从本机 `~/.ssh/config` 扫描出的 SSH 主机缓存，供「连接至…」菜单点击索引。
     ssh_hosts_cache: Vec<String>,
+    /// Tinc 主动发起的 SSH 窗格会话信息（用于连接复用与文件远端上传）。
+    pane_ssh: HashMap<u16, paste::SshSession>,
+    /// 后台远端文件上传事件发送端。
+    paste_tx: mpsc::Sender<paste::PasteEvent>,
+    /// 后台远端文件上传事件接收端。
+    paste_rx: mpsc::Receiver<paste::PasteEvent>,
+    /// 当前正在进行的 SSH 远端文件上传进度（由右上角 Toast 显示）。
+    pub(crate) upload_progress: Option<paste::UploadProgress>,
+    /// 远端上传任务递增序号（用于丢弃旧任务的延迟进度事件）。
+    upload_seq: u64,
     /// 启动或运行期错误信息。
     pub error: Option<String>,
     /// 非致命错误提示浮条的自动消失时刻。
@@ -624,6 +638,7 @@ impl TincApp {
                 split_into: None,
                 shell: None,
                 tag: None,
+                ssh_session: None,
             }]
         };
         let saved_config = config.clone();
@@ -631,6 +646,7 @@ impl TincApp {
         let hc_config = hc::HcConfig::load();
         let hc_available = hc::is_available(&hc_config);
         let (hc_tx, hc_rx) = mpsc::channel();
+        let (paste_tx, paste_rx) = mpsc::channel();
         Self {
             window_key,
             renderer: None,
@@ -710,6 +726,11 @@ impl TincApp {
             hc_live_cache: Vec::new(),
             hc_machines_cache: Vec::new(),
             ssh_hosts_cache: Vec::new(),
+            pane_ssh: HashMap::new(),
+            paste_tx,
+            paste_rx,
+            upload_progress: None,
+            upload_seq: 0,
             error: None,
             error_until: None,
             clipboard: arboard::Clipboard::new().ok(),
@@ -1327,6 +1348,9 @@ impl TincApp {
         if self.poll_hc_events() {
             changed = true;
         }
+        if self.poll_paste_events() {
+            changed = true;
+        }
         if changed {
             self.schedule_pty_redraw();
         }
@@ -1695,12 +1719,14 @@ impl TincApp {
                 .unwrap_or_default();
             self.tabs.clear();
             self.split_layouts.clear();
+            self.pane_ssh.clear();
             self.active = 0;
             self.pending_spawns.push(PendingSpawn {
                 cwd,
                 split_into: None,
                 shell: None,
                 tag: None,
+                ssh_session: None,
             });
             self.start_helper();
             self.flush_spawns();
@@ -1761,6 +1787,7 @@ impl TincApp {
         if self.locked_panes.remove(&old_id) {
             self.locked_panes.insert(new_id);
         }
+        self.pane_ssh.remove(&old_id);
         self.external_writes.remove(&old_id);
         self.requests.retain(|&(_, tid, _)| tid != old_id);
         self.request_redraw();
@@ -1787,6 +1814,28 @@ impl TincApp {
             split_into: None,
             shell,
             tag: None,
+            ssh_session: None,
+        });
+        self.start_helper();
+        self.flush_spawns();
+        self.request_redraw();
+    }
+
+    /// 在新标签中启动 SSH 会话并注入 OpenSSH ControlMaster 复用参数，供后续拖入/粘贴文件免密上传。
+    pub(super) fn new_tab_with_ssh(&mut self, base_args: Vec<String>, display_host: String) {
+        let (launch_args, control_path) = paste::ssh_args_with_control(&base_args);
+        let session = paste::SshSession {
+            ssh_args: base_args,
+            display_host,
+            control_path,
+        };
+        self.finish_rename(true);
+        self.pending_spawns.push(PendingSpawn {
+            cwd: Vec::new(),
+            split_into: None,
+            shell: Some(("ssh".to_owned(), launch_args)),
+            tag: None,
+            ssh_session: Some(session),
         });
         self.start_helper();
         self.flush_spawns();
@@ -1838,10 +1887,7 @@ impl TincApp {
                         if self.use_hc_backend() {
                             self.open_hc_ssh_url(spec);
                         } else {
-                            self.new_tab_with_shell(
-                                Vec::new(),
-                                Some(("ssh".to_owned(), spec.ssh_args)),
-                            );
+                            self.new_tab_with_ssh(spec.ssh_args, spec.host_name);
                         }
                     }
                 }
@@ -1874,6 +1920,7 @@ impl TincApp {
             split_into: Some((id, axis)),
             shell: None,
             tag: None,
+            ssh_session: None,
         });
         self.start_helper();
         self.flush_spawns();
@@ -2228,6 +2275,7 @@ impl TincApp {
         else {
             return;
         };
+        self.pane_ssh.remove(&id);
         if let Some(hp) = self.hc_panes.remove(&id)
             && hp.mode == hc::HcMode::Owned
             && !hp.addr.is_empty()
@@ -2906,6 +2954,9 @@ impl TincApp {
                         record: None,
                     });
                 }
+            }
+            if let Some(session) = req.ssh_session {
+                self.pane_ssh.insert(id, session);
             }
             if let Some(tag) = req.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 self.pane_tags.insert(id, tag.to_owned());
@@ -3768,6 +3819,16 @@ impl TincApp {
             }
         } else if self.error.is_none() {
             self.error_until = None;
+        }
+        if let Some(up) = &self.upload_progress
+            && !up.visible()
+        {
+            let show_at = up.started_at + paste::PROGRESS_SHOW_DELAY;
+            if now >= show_at {
+                redraw = true;
+            } else {
+                due = Some(due.map_or(show_at, |d| d.min(show_at)));
+            }
         }
 
         if let Some(at) = self.frame_due {

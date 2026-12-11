@@ -606,6 +606,15 @@ pub(crate) fn spawn_send_ctrl_backslash(cfg: HcConfig, addr: String) {
         });
 }
 
+/// 按机器名从 `hc machine ls --json` 中查找对应的 SSH 目标（供远端文件上传使用）。
+pub(crate) fn resolve_machine_target(cfg: &HcConfig, machine_name: &str) -> Option<String> {
+    let machines = run_list_machines(cfg).ok()?;
+    machines
+        .into_iter()
+        .find(|m| m.name == machine_name)
+        .map(|m| if !m.target.is_empty() { m.target } else { m.name })
+}
+
 fn run_start(
     cfg: &HcConfig,
     cwd: &str,

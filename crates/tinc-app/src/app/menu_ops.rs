@@ -264,7 +264,7 @@ impl TincApp {
                 ssh_args: vec![host],
             });
         } else {
-            self.new_tab_with_shell(Vec::new(), Some(("ssh".to_owned(), vec![host])));
+            self.new_tab_with_ssh(vec![host.clone()], host);
         }
     }
 

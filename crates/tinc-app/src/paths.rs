@@ -93,3 +93,35 @@ pub fn themes_dir() -> Option<PathBuf> {
 pub fn shell_dir() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("shell"))
 }
+
+/// 返回粘贴截图的本地缓存目录（`$XDG_CACHE_HOME/tinc/paste`，默认 `~/.cache/tinc/paste`）。
+pub fn paste_cache_dir() -> PathBuf {
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg).join("tinc").join("paste");
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).join(".cache").join("tinc").join("paste");
+    }
+    std::env::temp_dir().join("tinc").join("paste")
+}
+
+/// 返回 OpenSSH `ControlPath` 复用套接字目录（放在 `/tmp` 下以保证路径远小于 macOS 104 字节上限）。
+#[cfg(unix)]
+pub fn ssh_control_dir() -> Option<PathBuf> {
+    let user = std::env::var("USER")
+        .ok()
+        .map(|u| {
+            u.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+                .collect::<String>()
+        })
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| "user".to_owned());
+    let dir = PathBuf::from(format!("/tmp/tinc-ssh-{user}"));
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    Some(dir)
+}
