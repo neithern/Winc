@@ -551,6 +551,7 @@ impl TincApp {
                             }
                             self.prefs.save();
                             self.apply_window_appearance();
+                            self.place_traffic_lights();
                             (self.notify_config)();
                             self.request_redraw();
                         }
