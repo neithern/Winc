@@ -3,13 +3,9 @@
 use super::*;
 
 impl TincApp {
-    /// 处理从 Finder 拖入的文件或目录路径：Shell 转义并追加空格后粘贴到当前终端。
+    /// 处理从 Finder 拖入的文件或目录路径：本地粘贴转义路径，SSH 终端自动上传远端并粘贴远端路径。
     pub fn on_dropped_file(&mut self, path: &Path) {
-        if self.settings.open || self.tabs.get(self.active).is_none() {
-            return;
-        }
-        let quoted = format!("{} ", shell_quote_path(path));
-        self.paste_text_to_active(&quoted);
+        self.handle_dropped_file(path);
     }
 
     /// 处理修饰键状态变化：更新 `hover_link` 与 `option_side`。
@@ -678,6 +674,9 @@ impl TincApp {
         // 粘贴，借此知道用户按了粘贴并自己读系统剪贴板（如 Claude Code、Codex）；未开括号粘贴
         // 时编码为空，不会往终端写任何字节。
         let text = cb.get_text().unwrap_or_default();
+        if self.paste_files_or_image(pane, text.is_empty()) {
+            return;
+        }
         let needs_confirm = if self.active_tab_broadcast().is_some() {
             self.tabs
                 .get(self.active)

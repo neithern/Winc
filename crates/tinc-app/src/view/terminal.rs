@@ -52,7 +52,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     draw_header(app, frame);
     draw_panes(app, frame);
     draw_find(app, frame);
-    draw_error_toast(app, frame);
+    let upload_rect = draw_upload_toast(app, frame);
+    draw_error_toast(app, frame, upload_rect);
 }
 
 /// 顶栏：左侧标签栏（自适应宽度、横向滚动、标签间分隔线、状态点、圆底关闭按钮、内联重命名）
@@ -1172,20 +1173,130 @@ pub(in crate::view) fn group_status(tab: &TermTab) -> Option<&ProgramStatus> {
         })
 }
 
+const NOTICE_MARGIN: f32 = 8.0;
+const NOTICE_ICON_X: f32 = 16.0;
+const NOTICE_TEXT_X: f32 = 30.0;
+const NOTICE_H: f32 = 36.0;
+const NOTICE_LINE_HEIGHT_RATIO: f32 = 1.4;
+
+/// 计算右上角 Toast 卡片的基准顶部 Y 坐标（若右上角打开了查找条则自动下移避让）。
+fn toast_base_top(app: &App, body: Rect) -> f32 {
+    if app
+        .find_bar_rect()
+        .is_some_and(|bar| bar.right() > body.right() - 40.0 && bar.y < body.y + 60.0)
+    {
+        body.y + NOTICE_MARGIN + 44.0
+    } else {
+        body.y + NOTICE_MARGIN
+    }
+}
+
+/// 正在进行 SSH 远端文件上传时，在右上角复用 Toast 卡片显示实时进度条、速率与取消按钮。
+fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
+    if app.tabs.is_empty() {
+        return None;
+    }
+    let up = app.upload_progress.clone()?;
+    if !up.visible() {
+        return None;
+    }
+
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let body = app.body_rect();
+    let (size, small) = (app.fonts.ui, app.fonts.ui_small);
+
+    let raw_title = if up.file_count > 1 {
+        format!("正在上传到 {} ({}/{})", up.host, up.file_index + 1, up.file_count)
+    } else {
+        format!("正在上传到 {}", up.host)
+    };
+    let pct = if up.total > 0 {
+        ((up.sent as f64 / up.total as f64) * 100.0).clamp(0.0, 100.0) as u32
+    } else {
+        0
+    };
+    let sent_s = crate::app::paste::format_size(up.sent);
+    let total_s = crate::app::paste::format_size(up.total);
+    let speed = if up.bytes_per_sec >= 1.0 {
+        format!(" · {}/s", crate::app::paste::format_size(up.bytes_per_sec as u64))
+    } else {
+        String::new()
+    };
+    let raw_detail = format!("{} · {sent_s} / {total_s} ({pct}%){speed}", up.file_name);
+
+    let close_w = BUTTON_SMALL + 6.0;
+    let pad = NOTICE_TEXT_X + 16.0;
+    let max_room = (body.w - 2.0 * NOTICE_MARGIN - 20.0 - pad - close_w).clamp(120.0, 480.0);
+    let title = truncate_end(frame, &raw_title, size, max_room);
+    let detail = truncate_end(frame, &raw_detail, small, max_room);
+    let text_w = frame
+        .measure(Font::ui(size), &title)
+        .max(frame.measure(Font::ui(small), &detail));
+    let max_w = (body.w - 2.0 * NOTICE_MARGIN).max(160.0);
+    let width = (text_w + pad + close_w).ceil().clamp(220.0_f32.min(max_w), max_w);
+    let detail_h = (small * NOTICE_LINE_HEIGHT_RATIO).round();
+    let progress_pad = 6.0;
+    let height = NOTICE_H + detail_h + progress_pad;
+    let top = toast_base_top(app, body);
+    let x = (body.right() - NOTICE_MARGIN - width)
+        .max(body.x + NOTICE_MARGIN)
+        .round();
+    let rect = Rect::new(x, top.round(), width, height);
+    let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
+    let title_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
+    let detail_row = Rect::new(rect.x, title_row.bottom(), rect.w, detail_h);
+
+    draw_card_frame(frame, p, rect, RADIUS_BAR);
+    frame.rounded(rect, RADIUS_BAR, p.popup_bg);
+
+    let icon_center = (rect.x + NOTICE_ICON_X, title_row.y + title_row.h / 2.0);
+    icons::remote(frame, icon_center, p.accent, rect);
+
+    let text_x = rect.x + NOTICE_TEXT_X;
+    ui_text(frame, app, text_x, title_row, &title, p.text, rect);
+    ui_text_small(frame, app, text_x, detail_row, &detail, p.text_muted, rect);
+
+    let track = Rect::new(rect.x + 6.0, rect.bottom() - 4.0, (rect.w - 12.0).max(0.0), 2.5);
+    frame.rounded(track, 1.25, p.border);
+    let ratio = if up.total > 0 {
+        (up.sent as f32 / up.total as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if ratio > 0.0 && track.w > 0.0 {
+        let fill_w = (track.w * ratio).max(2.5).min(track.w);
+        frame.rounded(Rect::new(track.x, track.y, fill_w, track.h), 1.25, p.accent);
+    }
+
+    let close = Rect::new(
+        rect.right() - 6.0 - BUTTON_SMALL,
+        rect.y + (rect.h - 4.0 - BUTTON_SMALL) / 2.0,
+        BUTTON_SMALL,
+        BUTTON_SMALL,
+    );
+    let hovered = app.hover == Some(HeaderHit::CancelUpload);
+    draw_button(frame, p, close, rect, hovered, false);
+    icons::close(
+        frame,
+        center(close),
+        6.0,
+        if hovered { p.text } else { p.text_muted },
+        close,
+    );
+    app.header_hits.push((close, HeaderHit::CancelUpload));
+    Some(rect)
+}
+
 /// 有活跃终端标签时，在右上角绘制对齐 Winc 标准样式的 Toast 提示卡（左侧状态图标、白/深底浮卡、
 /// 正文+淡色说明双行布局、右侧关闭按钮，6 秒后自动消失）。
-fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>) {
+fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
     if app.tabs.is_empty() {
         return;
     }
     let Some(err) = app.error.clone() else {
         return;
     };
-    const NOTICE_MARGIN: f32 = 8.0;
-    const NOTICE_ICON_X: f32 = 16.0;
-    const NOTICE_TEXT_X: f32 = 30.0;
-    const NOTICE_H: f32 = 36.0;
-    const LINE_HEIGHT_RATIO: f32 = 1.4;
 
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
@@ -1197,6 +1308,7 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>) {
         }
         _ => (err.as_str(), None),
     };
+    let is_success = err.starts_with("已上传至") || err.starts_with("剪贴板图片已保存");
     let is_warning = err.contains("已回退") || err.contains("等待");
 
     let close_w = BUTTON_SMALL + 6.0;
@@ -1213,28 +1325,23 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>) {
     let width = (text_w + pad + close_w).ceil();
     let detail_h = detail
         .as_ref()
-        .map_or(0.0, |_| (small * LINE_HEIGHT_RATIO).round());
+        .map_or(0.0, |_| (small * NOTICE_LINE_HEIGHT_RATIO).round());
     let height = NOTICE_H + detail_h;
-    let top = if app
-        .find_bar_rect()
-        .is_some_and(|bar| bar.right() > body.right() - 40.0 && bar.y < body.y + 60.0)
-    {
-        body.y + NOTICE_MARGIN + 44.0
-    } else {
-        body.y + NOTICE_MARGIN
-    };
+    let top = above.map_or_else(|| toast_base_top(app, body), |r| r.bottom() + NOTICE_MARGIN);
     let x = (body.right() - NOTICE_MARGIN - width)
         .max(body.x + NOTICE_MARGIN)
         .round();
     let rect = Rect::new(x, top.round(), width, height);
-    let line_h = (size * LINE_HEIGHT_RATIO).round();
+    let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
     let message_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
 
     draw_card_frame(frame, p, rect, RADIUS_BAR);
     frame.rounded(rect, RADIUS_BAR, p.popup_bg);
 
     let icon_center = (rect.x + NOTICE_ICON_X, message_row.y + message_row.h / 2.0);
-    if is_warning {
+    if is_success {
+        icons::check(frame, icon_center, 8.0, p.git_added, rect);
+    } else if is_warning {
         icons::warning(frame, icon_center, p.warning, rect);
     } else {
         icons::error(frame, icon_center, p.error, rect);
