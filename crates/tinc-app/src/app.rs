@@ -240,6 +240,8 @@ pub(crate) enum HeaderHit {
     Split,
     /// 顶栏单窗格放大还原胶囊按钮。
     ZoomPane,
+    /// 顶栏广播输入状态胶囊按钮。
+    BroadcastInput,
     /// 查找按钮（放大镜）。
     Find,
     /// 终端退出后的「重新启动」按钮。
@@ -515,6 +517,8 @@ pub struct TincApp {
     pub(crate) prefs: settings::TincPrefs,
     /// 待确认的普通左键原地单击位置（用于松开时无拖动则移动命令行光标）。
     pending_click_move: Option<Point>,
+    /// 当前正在进行矩形（列）选择的窗格编号。
+    pub(crate) rect_select: Option<u16>,
     /// 当前环境是否检测到可用的 `hc` 可执行文件。
     pub(crate) hc_available: bool,
     /// 由 `herdr-core` 托管的窗格旁路状态表（按窗格编号索引）。
@@ -664,6 +668,7 @@ impl TincApp {
             hc_config,
             prefs: settings::TincPrefs::load(),
             pending_click_move: None,
+            rect_select: None,
             hc_available,
             hc_panes: HashMap::new(),
             hc_tx,
@@ -1303,7 +1308,7 @@ impl TincApp {
                         if !still_waiting
                             && let Some(text) = self
                                 .pane_by_id(id)
-                                .and_then(|tab| tab.selected_text_lossy())
+                                .and_then(|tab| self.selected_text_for(tab, true).ok().flatten())
                             && let Some(cb) = &mut self.clipboard
                         {
                             let _ = cb.set_text(text);
@@ -1800,6 +1805,96 @@ impl TincApp {
         }
     }
 
+    /// 切换当前活动标签的广播输入状态（`⌥⌘I`，至少 2 个窗格时可用）。
+    pub fn toggle_broadcast_input(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.pane_count() < 2 {
+            return;
+        }
+        if let Some(layout) = self.split_layouts.get_mut(self.active) {
+            layout.broadcast = !layout.broadcast;
+            self.request_redraw();
+        }
+    }
+
+    /// 若当前活动标签正开启广播输入，返回参与广播的窗格总数。
+    pub(crate) fn active_tab_broadcast(&self) -> Option<usize> {
+        let tab = self.tabs.get(self.active)?;
+        let total = tab.pane_count();
+        let layout = self.split_layouts.get(self.active)?;
+        (total > 1 && layout.broadcast).then_some(total)
+    }
+
+    /// 若指定窗格当前处于矩形（列）选择状态，返回 `(起始行, 结束行, 起始列, 结束列)`。
+    pub(crate) fn rect_selection_bounds(&self, tab: &TermTab) -> Option<(u64, u64, usize, usize)> {
+        if self.rect_select != Some(tab.id) {
+            return None;
+        }
+        let sel = tab.selection?;
+        let (l0, l1) = if sel.anchor.line <= sel.head.line {
+            (sel.anchor.line, sel.head.line)
+        } else {
+            (sel.head.line, sel.anchor.line)
+        };
+        let (c0, c1) = if sel.anchor.col <= sel.head.col {
+            (sel.anchor.col, sel.head.col)
+        } else {
+            (sel.head.col, sel.anchor.col)
+        };
+        (c0 < c1).then_some((l0, l1, c0, c1))
+    }
+
+    /// 返回指定窗格在 `line` 行的选中列范围（兼容矩形列选与普通流式选区）。
+    pub(crate) fn selected_cols_for(&self, tab: &TermTab, line: u64) -> Option<(usize, usize)> {
+        if let Some((l0, l1, c0, c1)) = self.rect_selection_bounds(tab) {
+            return (line >= l0 && line <= l1).then_some((c0, c1));
+        }
+        tab.selected_cols(line)
+    }
+
+    /// 判断指定窗格当前是否存在非空选区（矩形或普通）。
+    pub(crate) fn has_selection_for(&self, tab: &TermTab) -> bool {
+        self.rect_selection_bounds(tab).is_some() || tab.selection_range().is_some()
+    }
+
+    /// 提取指定窗格的选中文本（矩形选择按行截断尾部空格并以换行拼接）。
+    pub(super) fn selected_text_for(
+        &self,
+        tab: &TermTab,
+        lossy: bool,
+    ) -> Result<Option<String>, (u64, u64)> {
+        if let Some((l0, l1, c0, c1)) = self.rect_selection_bounds(tab) {
+            let start = l0.max(tab.history.0);
+            if start > l1 {
+                return Ok(None);
+            }
+            if !lossy {
+                let mut missing = (start..=l1).filter(|&l| tab.line(l).is_none());
+                if let Some(first) = missing.next() {
+                    let last = missing.next_back().unwrap_or(first);
+                    return Err((first, last + 1));
+                }
+            }
+            let mut out = String::new();
+            for l in start..=l1 {
+                if l > start {
+                    out.push('\n');
+                }
+                if let Some(line) = tab.line(l) {
+                    out.push_str(terminal::cells_text(line, c0, c1).trim_end_matches(' '));
+                }
+            }
+            return Ok(Some(out));
+        }
+        if lossy {
+            Ok(tab.selected_text_lossy())
+        } else {
+            tab.selected_text()
+        }
+    }
+
     /// 打开窗口内非阻塞确认浮层（替代 `NSAlert::runModal`，避免 `winit` 回调重入）。
     fn open_confirm(
         &mut self,
@@ -1851,23 +1946,18 @@ impl TincApp {
                 self.should_close = true;
             }
             ConfirmAction::Paste { pane, text } => {
-                let modes = self.pane_by_id(pane).map(|p| p.modes);
-                if let Some(modes) = modes {
-                    let mut bytes = Vec::new();
-                    input::paste(&text, modes, &mut bytes);
-                    if !bytes.is_empty() {
-                        if let Some(client) = &self.client {
-                            let mut rest = bytes.len() as u64;
-                            for chunk in bytes.chunks(INPUT_CHUNK) {
-                                rest -= chunk.len() as u64;
-                                client.send(&ToHelper::Input {
-                                    tab: pane,
-                                    bytes: chunk.to_vec(),
-                                    rest,
-                                });
-                            }
+                if self.active_tab_broadcast().is_some() && self.is_pane_in_active_tab(pane) {
+                    self.paste_text_to_active(&text);
+                } else {
+                    let modes = self.pane_by_id(pane).map(|p| p.modes);
+                    if let Some(modes) = modes {
+                        let mut bytes = Vec::new();
+                        input::paste(&text, modes, &mut bytes);
+                        if !bytes.is_empty() {
+                            self.reset_blink();
+                            self.send_bytes_to_pane(pane, bytes);
+                            self.request_redraw_with(perf::RedrawCause::Input);
                         }
-                        self.request_redraw_with(perf::RedrawCause::Input);
                     }
                 }
             }
@@ -1991,6 +2081,9 @@ impl TincApp {
                     layout.remove_pane(id);
                 }
             }
+        }
+        if self.rect_select == Some(id) {
+            self.rect_select = None;
         }
         self.requests.retain(|&(_, tab_id, _)| tab_id != id);
         self.notify_ipc_waiters(id, WaitEvent::Closed);
@@ -2360,6 +2453,7 @@ impl TincApp {
         }) else {
             return;
         };
+        self.rect_select = None;
         if let Some(tab) = self.pane_by_id_mut(tab_id) {
             tab.selection = Some(Selection {
                 anchor: start,
@@ -2477,6 +2571,7 @@ impl TincApp {
                     .map(|root| TabLayout {
                         root,
                         zoomed: None,
+                        broadcast: false,
                     })
                     .unwrap_or_else(|| TabLayout::from_horizontal_panes(&shares));
                 let index = self.tabs.len();
@@ -2953,40 +3048,99 @@ impl TincApp {
         None
     }
 
-    fn send_input(&mut self, bytes: Vec<u8>) {
-        self.reset_blink();
+    fn send_bytes_to_pane(&mut self, pane_id: u16, bytes: Vec<u8>) {
         if bytes.is_empty() {
             return;
         }
-        if let Some(tab) = self.tabs.get(self.active)
-            && let Some(hp) = self.hc_panes.get_mut(&tab.id)
+        if let Some(hp) = self.hc_panes.get_mut(&pane_id)
             && hp.starting
         {
             hp.buffer_input(&bytes);
             return;
         }
-        let (Some(client), Some(tab)) = (&self.client, self.tabs.get_mut(self.active)) else {
-            return;
-        };
-        if tab.ended.is_some() {
+        if self.client.is_none() {
             return;
         }
-        tab.scroll = 0;
-        tab.scroll_frac = 0.0;
-        tab.jump = None;
+        let credit_due = {
+            let Some(pane) = self.pane_by_id_mut(pane_id) else {
+                return;
+            };
+            if pane.ended.is_some() {
+                return;
+            }
+            pane.scroll = 0;
+            pane.scroll_frac = 0.0;
+            pane.jump = None;
+            std::mem::take(&mut pane.credit_due)
+        };
+        let Some(client) = &self.client else {
+            return;
+        };
         let mut rest = bytes.len() as u64;
         for chunk in bytes.chunks(INPUT_CHUNK) {
             rest -= chunk.len() as u64;
             client.send(&ToHelper::Input {
-                tab: tab.id,
+                tab: pane_id,
                 bytes: chunk.to_vec(),
                 rest,
             });
         }
-        if std::mem::take(&mut tab.credit_due) {
-            client.send(&ToHelper::Credit { tab: tab.id });
+        if credit_due {
+            client.send(&ToHelper::Credit { tab: pane_id });
+        }
+    }
+
+    fn send_input(&mut self, bytes: Vec<u8>) {
+        self.reset_blink();
+        if bytes.is_empty() {
+            return;
+        }
+        if self.active_tab_broadcast().is_some() {
+            let pane_ids: Vec<u16> = self
+                .tabs
+                .get(self.active)
+                .map(|t| t.split_order().into_iter().map(|p| p.id).collect())
+                .unwrap_or_default();
+            for id in pane_ids {
+                self.send_bytes_to_pane(id, bytes.clone());
+            }
+        } else if let Some(active_id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.send_bytes_to_pane(active_id, bytes);
+        } else {
+            return;
         }
         self.request_redraw_with(perf::RedrawCause::Input);
+    }
+
+    /// 按各目标窗格各自的括号粘贴模式编码并发送粘贴文本（开启广播输入时同步发送到本标签所有窗格）。
+    pub(super) fn paste_text_to_active(&mut self, text: &str) {
+        self.reset_blink();
+        let targets: Vec<(u16, Modes)> = if self.active_tab_broadcast().is_some() {
+            self.tabs
+                .get(self.active)
+                .map(|t| t.split_order().into_iter().map(|p| (p.id, p.modes)).collect())
+                .unwrap_or_default()
+        } else {
+            self.tabs
+                .get(self.active)
+                .map(|t| vec![(t.id, t.modes)])
+                .unwrap_or_default()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let mut sent = false;
+        for (pane_id, modes) in targets {
+            let mut bytes = Vec::new();
+            input::paste(text, modes, &mut bytes);
+            if !bytes.is_empty() {
+                self.send_bytes_to_pane(pane_id, bytes);
+                sent = true;
+            }
+        }
+        if sent {
+            self.request_redraw_with(perf::RedrawCause::Input);
+        }
     }
 
     /// 把窗口坐标 `(x, y)` 换算成当前前台窗格内的绝对行列 `Point`（按宽字符边界对齐）。

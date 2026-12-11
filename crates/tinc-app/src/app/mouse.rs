@@ -11,6 +11,7 @@ impl TincApp {
             HeaderHit::ConnectMenu => ("连接到 SSH 主机", None),
             HeaderHit::Split => ("向右拆分终端（⇧⌘D 向下拆分）", Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
             HeaderHit::ZoomPane => ("还原分屏布局", Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" })),
+            HeaderHit::BroadcastInput => ("关闭广播输入", Some(if mac { "⌥⌘I" } else { "Alt+Ctrl+Shift+I" })),
             HeaderHit::Find => ("查找", Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
             HeaderHit::Close(_) => ("关闭标签", Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
             HeaderHit::FindPrev => ("上一处", Some("⇧↩")),
@@ -407,6 +408,7 @@ impl TincApp {
                             })
                         });
                         if is_plain_click && self.move_shell_cursor_to(point) {
+                            self.rect_select = None;
                             if let Some(tab) = self.tabs.get_mut(self.active) {
                                 tab.selection = None;
                             }
@@ -478,6 +480,7 @@ impl TincApp {
                     HeaderHit::ConnectMenu => self.show_connect_menu(rect.x, rect.bottom() + 2.0),
                     HeaderHit::Split => self.split_active_tab(),
                     HeaderHit::ZoomPane => self.toggle_zoom_pane(),
+                    HeaderHit::BroadcastInput => self.toggle_broadcast_input(),
                     HeaderHit::Find => {
                         if self.find.is_some() {
                             self.close_find();
@@ -602,6 +605,7 @@ impl TincApp {
                         .get_mut(self.active)
                         .is_some_and(|tab| tab.select_output(block_idx))
                     {
+                        self.rect_select = None;
                         self.request_redraw();
                     }
                 } else if let Some(tab) = self.tabs.get_mut(self.active)
@@ -618,31 +622,40 @@ impl TincApp {
                 .tabs
                 .get(self.active)
                 .is_some_and(|t| input::wants_mouse(t.modes))
-                && !self.modifiers.shift_key();
+                && !self.modifiers.shift_key()
+                && !self.modifiers.alt_key();
             if wants_mouse && let Some(cell) = self.screen_cell_at(x, y) {
                 self.last_mouse_cell = Some(cell);
                 self.report_mouse(TermButton::Left, MouseAction::Press, cell);
                 self.drag = Drag::TermMouse(TermButton::Left);
                 return;
             }
-            // ⌥+单击命令行：始终允许在当前逻辑命令行（含折行）内把 Shell 光标移到点击位置。
-            if self.modifiers.alt_key()
+            let alt_rect = self.modifiers.alt_key()
                 && !self.modifiers.super_key()
-                && !self.modifiers.control_key()
-                && let Some(point) = self.point_at(x, y)
-                && self.move_shell_cursor_to(point)
-            {
-                return;
-            }
+                && !self.modifiers.control_key();
             if let Some(point) = self.point_at(x, y)
                 && let Some(tab) = self.tabs.get_mut(self.active)
             {
+                let tab_id = tab.id;
                 if self.modifiers.shift_key()
                     && let Some(sel) = &mut tab.selection
                 {
                     sel.head = point;
                     sel.unit = Unit::Char;
+                    if self.rect_select != Some(tab_id) {
+                        self.rect_select = None;
+                    }
+                } else if alt_rect && count == 1 {
+                    // ⌥+拖动进入矩形/列选择；若原地松开未拖动则回退移动 Shell 光标。
+                    tab.selection = Some(Selection {
+                        anchor: point,
+                        head: point,
+                        unit: Unit::Char,
+                    });
+                    self.rect_select = Some(tab_id);
+                    self.pending_click_move = Some(point);
                 } else {
+                    self.rect_select = None;
                     let unit = match count {
                         2 => Unit::Word,
                         3 => Unit::Line,
@@ -691,9 +704,10 @@ impl TincApp {
                     let has_sel = self
                         .tabs
                         .get(self.active)
-                        .is_some_and(|t| t.selection_range().is_some());
+                        .is_some_and(|t| self.has_selection_for(t));
                     if self.config.terminal_copy_on_select != Some(true) && has_sel {
                         self.copy_selection();
+                        self.rect_select = None;
                         if let Some(tab) = self.tabs.get_mut(self.active) {
                             tab.selection = None;
                         }

@@ -611,6 +611,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::SplitRight => ("d", MOD_COMMAND),
         MenuCommand::SplitDown => ("d", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::ToggleZoomPane => ("\r", MOD_COMMAND | MOD_SHIFT),
+        MenuCommand::ToggleBroadcastInput => ("i", MOD_COMMAND | MOD_OPTION),
         MenuCommand::ClosePane | MenuCommand::CloseTab(_) => ("w", MOD_COMMAND),
         MenuCommand::CloseWindow => ("w", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Copy => ("c", MOD_COMMAND),
@@ -709,6 +710,14 @@ unsafe fn build_main_menu() {
                 MenuCommand::SplitDown,
                 "d",
                 MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                "广播输入到所有窗格",
+                MenuCommand::ToggleBroadcastInput,
+                "i",
+                MOD_COMMAND | MOD_OPTION,
                 delegate,
             );
             add_cmd_item(&menu, "附加到 herdr-core 终端…", MenuCommand::AttachHcMenu, "", 0, delegate);
