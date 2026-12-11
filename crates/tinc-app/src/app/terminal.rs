@@ -4,13 +4,11 @@
 #[path = "../../../winc-app/src/app/terminal/cursor.rs"]
 pub(crate) mod cursor;
 
-/// 直接零拷贝挂载 `winc-app` 的终端输出网址与位置识别模块。
-#[path = "../../../winc-app/src/app/terminal/locate.rs"]
+/// 直接零拷贝挂载 `winc-app` 的终端输出网址与位置识别模块（通过符号链接支持 `cargo test` 解析 `locate/tests.rs`）。
 #[allow(dead_code)]
 pub(crate) mod locate;
 
-/// 直接零拷贝挂载 `winc-app` 的终端标签状态与选区/回滚/命令块/拆分数据结构。
-#[path = "../../../winc-app/src/app/terminal/tab.rs"]
+/// 直接零拷贝挂载 `winc-app` 的终端标签状态与选区/回滚/命令块/拆分数据结构（通过符号链接支持 `cargo test` 解析 `tab/tests.rs`）。
 #[allow(dead_code)]
 pub(crate) mod tab;
 

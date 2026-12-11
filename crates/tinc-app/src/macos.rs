@@ -1432,17 +1432,19 @@ mod files;
 
 use files::ns_string;
 
-/// 直接零拷贝挂载 `winc-app` 的 macOS 输入法与字符面板挂钩模块。
-#[path = "../../winc-app/src/macos/text_input.rs"]
+/// 直接零拷贝挂载 `winc-app` 的 macOS 输入法与字符面板挂钩模块（通过符号链接支持 `text_input/tests.rs` 解析）。
 mod text_input;
 
 pub use text_input::with_inserted_text;
 
-/// 直接零拷贝挂载 `winc-app` 的 macOS `CADisplayLink`（VSync 60–120Hz）模块。
-#[path = "../../winc-app/src/macos/display_link.rs"]
+/// 直接零拷贝挂载 `winc-app` 的 macOS `CADisplayLink`（VSync 60–120Hz）模块（通过符号链接支持 `display_link/tests.rs` 解析）。
 mod display_link;
 
 pub use display_link::DisplayLink;
+
+#[cfg(test)]
+#[path = "../../winc-app/src/macos/tests.rs"]
+mod tests;
 
 static SELECTED_RANGE_HOOKED: OnceLock<()> = OnceLock::new();
 

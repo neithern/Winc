@@ -17,9 +17,9 @@ impl TincApp {
         let Some(hc_bin) = hc::resolve_hc_bin(&self.hc_config) else {
             return false;
         };
-        let Some(client) = &self.client else {
+        if self.client.is_none() {
             return false;
-        };
+        }
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let size = self
             .pane_by_id(pane_id)

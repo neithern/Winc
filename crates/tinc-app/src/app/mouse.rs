@@ -552,7 +552,7 @@ impl TincApp {
                         }
                     }
                     if self.config.terminal_copy_on_select == Some(true) {
-                        self.copy_selection();
+                        self.copy_selection(false);
                     }
                 }
                 Drag::TermMouse(btn) => {
@@ -850,12 +850,7 @@ impl TincApp {
                         .get(self.active)
                         .is_some_and(|t| self.has_selection_for(t));
                     if self.config.terminal_copy_on_select != Some(true) && has_sel {
-                        self.copy_selection();
-                        self.rect_select = None;
-                        if let Some(tab) = self.tabs.get_mut(self.active) {
-                            tab.selection = None;
-                        }
-                        self.request_redraw();
+                        self.copy_selection(true);
                     } else {
                         self.paste_clipboard();
                     }

@@ -28,15 +28,14 @@ pub mod shell_command;
 pub mod view;
 
 /// 直接挂载 `winc-app` 的界面图标模块。
-#[allow(dead_code)]
+#[allow(dead_code, missing_docs)]
 pub mod icons;
 
 /// 直接挂载 `winc-app` 的主题与配色模块。
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 pub mod theme;
 
-/// 直接挂载 `winc-app` 的单行/多行输入框模块。
-#[path = "../../winc-app/src/field.rs"]
+/// 直接挂载 `winc-app` 的单行/多行输入框模块（通过符号链接保持 `field/tests.rs` 子模块解析）。
 #[allow(dead_code)]
 pub mod field;
 

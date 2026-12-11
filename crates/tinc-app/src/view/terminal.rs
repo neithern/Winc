@@ -42,8 +42,6 @@ const SUCCESS_BAND_ALPHA: f32 = 0.45;
 const RESTART_ICON: f32 = icons::RETURN_KEY_WIDTH + 5.0;
 /// 显示命令时长的下限（毫秒）。
 const MIN_SHOWN_DURATION: u32 = 50;
-/// 拆分窗格之间的分隔线宽度（逻辑像素）。
-const DIVIDER: f32 = 1.0;
 
 /// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条与浮动提示条。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {

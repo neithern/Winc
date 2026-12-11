@@ -12,7 +12,7 @@ impl TincApp {
     pub fn on_modifiers_changed(&mut self, state: ModifiersState) {
         self.modifiers = state;
         if !state.alt_key() {
-            self.option_side = None;
+            self.option_side = (false, false);
         }
         if !self.settings.open && matches!(self.drag, Drag::None) {
             let link = if self.hover.is_none()
@@ -32,27 +32,26 @@ impl TincApp {
         }
     }
 
-    /// 在按键事件到达时记录最近按下的左右 Option 键。
+    /// 在按键事件到达时独立记录左/右 Option 键的按下与松开状态（对齐 Winc）。
     pub fn track_option_side(&mut self, event: &KeyEvent) {
-        if event.state == ElementState::Pressed {
-            match event.physical_key {
-                PhysicalKey::Code(KeyCode::AltLeft) => self.option_side = Some(OptionSide::Left),
-                PhysicalKey::Code(KeyCode::AltRight) => self.option_side = Some(OptionSide::Right),
-                _ => {}
-            }
+        let pressed = event.state == ElementState::Pressed;
+        match event.physical_key {
+            PhysicalKey::Code(KeyCode::AltLeft) => self.option_side.0 = pressed,
+            PhysicalKey::Code(KeyCode::AltRight) => self.option_side.1 = pressed,
+            _ => {}
         }
     }
 
-    /// 判断当前按下的 Option 键是否应作为 Meta（ESC 前缀）发送。
+    /// 判断当前按下的 Option 键是否应作为 Meta（ESC 前缀）发送（默认与 Winc 一致为左键）。
     pub(super) fn option_is_meta(&self) -> bool {
         if !cfg!(target_os = "macos") {
             return true;
         }
-        match self.config.option_as_meta.unwrap_or(OptionAsMeta::Both) {
+        match self.config.option_as_meta.unwrap_or(OptionAsMeta::Left) {
+            OptionAsMeta::Left => self.option_side.0,
+            OptionAsMeta::Right => self.option_side.1,
             OptionAsMeta::Both => true,
             OptionAsMeta::None => false,
-            OptionAsMeta::Left => self.option_side != Some(OptionSide::Right),
-            OptionAsMeta::Right => self.option_side == Some(OptionSide::Right),
         }
     }
 
@@ -460,7 +459,7 @@ impl TincApp {
                                 return;
                             }
                             'c' => {
-                                self.copy_selection();
+                                self.copy_selection(false);
                                 return;
                             }
                             'k' => {
@@ -698,7 +697,7 @@ impl TincApp {
         self.paste_text_to_active(&text);
     }
 
-    pub(super) fn copy_selection(&mut self) {
+    pub(super) fn copy_selection(&mut self, clear: bool) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
@@ -708,9 +707,22 @@ impl TincApp {
                 if let Some(cb) = &mut self.clipboard {
                     let _ = cb.set_text(text);
                 }
+                if clear {
+                    if self.rect_select == Some(tab_id) {
+                        self.rect_select = None;
+                    }
+                    if let Some(tab) = self.tabs.get_mut(self.active) {
+                        tab.selection = None;
+                        tab.clear_after_copy = false;
+                    }
+                    self.request_redraw();
+                }
             }
             Ok(None) => {}
             Err(range) => {
+                if clear && let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.clear_after_copy = true;
+                }
                 self.request_history(tab_id, range, ReqKind::Copy);
             }
         }
