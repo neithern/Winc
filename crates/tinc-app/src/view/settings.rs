@@ -1441,7 +1441,7 @@ fn draw_about_page(
         ("CLI 与控制", "tinc ls / new / split / send / capture / focus"),
         ("事件驱动等待", "tinc wait 与 send --wait（阻塞保护）"),
         ("跳转与桥接", "⌘⇧. 跳至待处理终端，tinc hooks / skill 集成"),
-        ("图片预览", "tinc preview 与 ⌘+点击图片，调用系统默认看图软件打开"),
+        ("文件打开", "⌘+点击路径按系统默认应用打开，支持编辑器跳行与可执行文件确认"),
         ("单击移动光标", "命令行内直接单击定位光标，支持折行且不影响拖动选字"),
         ("Herdr 集成", "可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH"),
     ];
