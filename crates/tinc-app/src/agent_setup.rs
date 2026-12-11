@@ -1,4 +1,4 @@
-//! 多 AI Coding Agent（Claude Code / Codex / Gemini CLI / OpenCode）的
+//! 多 AI Coding Agent（Claude Code / Codex / Antigravity / OpenCode）的
 //! Hooks、Skill 与 MCP 配置探测、生成与一键安装逻辑。
 //!
 //! 供 `tinc hooks`、`tinc skill`、`tinc mcp` CLI 子命令与设置页「集成」面板共用。
@@ -14,7 +14,7 @@ pub enum AgentKind {
     Claude,
     /// OpenAI Codex CLI (`~/.codex/`).
     Codex,
-    /// Google Gemini CLI (`~/.gemini/`).
+    /// Antigravity (`~/.gemini/`).
     Gemini,
     /// OpenCode (`~/.config/opencode/`).
     OpenCode,
@@ -79,7 +79,7 @@ impl AgentKind {
         match self {
             Self::Claude => "Claude Code",
             Self::Codex => "Codex CLI",
-            Self::Gemini => "Gemini CLI",
+            Self::Gemini => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Copilot => "Copilot CLI",
             Self::Cursor => "Cursor CLI",
@@ -126,8 +126,10 @@ impl AgentKind {
 
     /// 按 CLI 参数短名解析 `AgentKind`。
     pub fn from_cli_flag(flag: &str) -> Option<Self> {
-        if flag == "deepseek" {
-            return Some(Self::Dsh);
+        match flag {
+            "deepseek" => return Some(Self::Dsh),
+            "antigravity" => return Some(Self::Gemini),
+            _ => {}
         }
         Self::ALL.into_iter().find(|k| k.cli_flag() == flag)
     }
@@ -607,7 +609,7 @@ fn merge_codex_toml(
     }
 }
 
-/// 返回复制到剪贴板的标准 MCP JSON 配置片段（适用于 Claude Code / Gemini CLI / Cursor）。
+/// 返回复制到剪贴板的标准 MCP JSON 配置片段（适用于 Claude Code / Antigravity / Cursor）。
 pub fn mcp_json_snippet() -> &'static str {
     r#"{
   "mcpServers": {
@@ -619,7 +621,7 @@ pub fn mcp_json_snippet() -> &'static str {
 }"#
 }
 
-/// 返回涵盖 Claude Code、Gemini CLI、Codex 的完整 MCP 接入说明。
+/// 返回涵盖 Claude Code、Antigravity、Codex 的完整 MCP 接入说明。
 pub fn mcp_full_config_doc() -> String {
     format!(
         "\
@@ -629,7 +631,7 @@ pub fn mcp_full_config_doc() -> String {
 ## 1. Claude Code（命令行一键添加）
 claude mcp add tinc -- tinc mcp
 
-## 2. Claude Code / Gemini CLI / Cursor（JSON 配置）
+## 2. Claude Code / Antigravity / Cursor（JSON 配置）
 {}
 
 ## 3. Codex CLI（~/.codex/config.toml）
@@ -740,19 +742,19 @@ esac
 "#;
 
 const GEMINI_OSC7501_SH: &str = r#"#!/bin/sh
-# Bridge Gemini CLI hooks to Tinc OSC 7501 program status.
+# Bridge Antigravity hooks to Tinc OSC 7501 program status.
 [ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
 [ -w /dev/tty ] || exit 0
 
 case "${1:-}" in
   working)
-    printf '\033]7501;state=working:app=Gemini\033\\' > /dev/tty
+    printf '\033]7501;state=working:app=Antigravity\033\\' > /dev/tty
     ;;
   blocked)
-    printf '\033]7501;state=blocked:kind=permission:app=Gemini\033\\' > /dev/tty
+    printf '\033]7501;state=blocked:kind=permission:app=Antigravity\033\\' > /dev/tty
     ;;
   done)
-    printf '\033]7501;state=done:app=Gemini\033\\' > /dev/tty
+    printf '\033]7501;state=done:app=Antigravity\033\\' > /dev/tty
     ;;
   clear)
     printf '\033]7501;state=clear\033\\' > /dev/tty

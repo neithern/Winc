@@ -640,7 +640,7 @@ pub(crate) struct SettingsUi {
     pub hc_installing: bool,
     /// 最近一次安装 `herdr-core` 的结果提示（文案，是否错误）。
     pub hc_install_notice: Option<(String, bool)>,
-    /// 本机已检测到的 AI Coding Agent（Claude / Codex / Gemini / OpenCode）及其本地集成状态。
+    /// 本机已检测到的 AI Coding Agent（Claude / Codex / Antigravity / OpenCode）及其本地集成状态。
     pub installed_agents: Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>,
     /// 最近一次点击安装某个 AI Agent 的简短反馈（目标 Agent，文案，是否错误）。
     pub agent_notice: Option<(crate::agent_setup::AgentKind, String, bool)>,

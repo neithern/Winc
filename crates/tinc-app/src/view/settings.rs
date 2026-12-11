@@ -1030,7 +1030,7 @@ fn draw_integration_page(
     ag.bottom()
 }
 
-/// 绘制单个 AI Agent（Claude / Codex / Gemini / OpenCode）的状态与一键配置按钮。
+/// 绘制单个 AI Agent（Claude / Codex / Antigravity / OpenCode）的状态与一键配置按钮。
 fn draw_agent_integration_row(
     app: &mut App,
     frame: &mut Frame<'_>,

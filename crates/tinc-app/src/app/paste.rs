@@ -71,6 +71,8 @@ impl UploadProgress {
 #[derive(Debug)]
 pub(crate) enum UploadOutcome {
     Done(Vec<String>),
+    /// 后台 `ps` 探测未找到无歧义 SSH 会话时，回退为本地路径粘贴。
+    FallbackLocalFiles(Vec<PathBuf>),
     Cancelled,
     Failed(String),
 }
@@ -80,12 +82,14 @@ pub(crate) enum UploadOutcome {
 pub(crate) enum PasteEvent {
     /// 本地剪贴板截图已落盘为 PNG。
     LocalImageSaved {
+        upload_id: Option<u64>,
         pane: u16,
         result: Result<PathBuf, String>,
     },
     /// SSH 远端文件上传进度更新。
     RemoteProgress {
         id: u64,
+        host: String,
         sent: u64,
         total: u64,
         bytes_per_sec: f64,
@@ -100,6 +104,27 @@ pub(crate) enum PasteEvent {
         host: String,
         outcome: UploadOutcome,
     },
+}
+
+/// 待解析的 SSH 上传目标（耗时探测与 `hc` 解析延迟到后台线程执行，不阻塞 UI 主线程）。
+enum SshTarget {
+    Session(SshSession),
+    HcMachine {
+        fallback: SshSession,
+        hc: hc::HcConfig,
+        machine: String,
+    },
+    DetectFromPs,
+}
+
+impl SshTarget {
+    fn initial_host(&self) -> String {
+        match self {
+            Self::Session(s) => s.display_host.clone(),
+            Self::HcMachine { machine, .. } => machine.clone(),
+            Self::DetectFromPs => "SSH".to_owned(),
+        }
+    }
 }
 
 /// 待上传到远端的内容。
@@ -529,29 +554,60 @@ fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), 
 }
 
 /// 在后台线程按 64 KiB 分块将本地文件或截图 PNG 流式上传到 SSH 远端主机，支持实时进度上报与取消。
+/// 返回 `(解析后的主机名, 上传结果)`；当 `DetectFromPs` 探测失败且为图片时，已直接落盘本地并发送
+/// `PasteEvent::LocalImageSaved`，此时返回 `None`。
 fn upload_to_remote(
-    mut session: SshSession,
+    target: SshTarget,
     payload: UploadPayload,
-    hc_resolve: Option<(hc::HcConfig, String)>,
+    local_png_dir: PathBuf,
+    pane_id: u16,
     ctx: UploadCtx,
-) -> UploadOutcome {
+) -> (String, Option<UploadOutcome>) {
     if ctx.cancel.load(Ordering::Relaxed) {
-        return UploadOutcome::Cancelled;
+        return (target.initial_host(), Some(UploadOutcome::Cancelled));
     }
 
-    if let Some((hc_cfg, machine_name)) = hc_resolve
-        && let Some(target) = hc::resolve_machine_target(&hc_cfg, &machine_name)
-    {
-        session = ssh_session_for_target(&target, Some(machine_name));
-    }
+    let session = match target {
+        SshTarget::Session(s) => s,
+        SshTarget::HcMachine {
+            fallback,
+            hc,
+            machine,
+        } => {
+            if let Some(resolved) = hc::resolve_machine_target(&hc, &machine) {
+                ssh_session_for_target(&resolved, Some(machine))
+            } else {
+                fallback
+            }
+        }
+        SshTarget::DetectFromPs => match detect_ssh_from_ps() {
+            Some(s) => s,
+            None => match payload {
+                UploadPayload::Files(files) => {
+                    return ("SSH".to_owned(), Some(UploadOutcome::FallbackLocalFiles(files)));
+                }
+                UploadPayload::ImagePng(png) => {
+                    let result = save_local_png(&local_png_dir, &png).map_err(|e| e.to_string());
+                    let _ = ctx.tx.send(PasteEvent::LocalImageSaved {
+                        upload_id: Some(ctx.id),
+                        pane: pane_id,
+                        result,
+                    });
+                    (ctx.wake)();
+                    return ("SSH".to_owned(), None);
+                }
+            },
+        },
+    };
+    let host = session.display_host.clone();
 
     if ctx.cancel.load(Ordering::Relaxed) {
-        return UploadOutcome::Cancelled;
+        return (host, Some(UploadOutcome::Cancelled));
     }
 
     let (items, total_bytes) = match build_upload_items(payload) {
         Ok(v) => v,
-        Err(e) => return UploadOutcome::Failed(e),
+        Err(e) => return (host, Some(UploadOutcome::Failed(e))),
     };
 
     let stamp = SystemTime::now()
@@ -595,6 +651,7 @@ fn upload_to_remote(
         };
         let _ = ctx.tx.send(PasteEvent::RemoteProgress {
             id: ctx.id,
+            host: host.clone(),
             sent,
             total: total_bytes,
             bytes_per_sec,
@@ -605,9 +662,14 @@ fn upload_to_remote(
         (ctx.wake)();
     };
 
+    // 同步实际解析出的主机名与总大小，大文件（≥ 1 MiB）由此立即展示右上角进度条。
+    if let Some(first) = items.first() {
+        emit_progress(0, &first.display_name, 0, true, &mut last_emit);
+    }
+
     for (idx, item) in items.into_iter().enumerate() {
         if ctx.cancel.load(Ordering::Relaxed) {
-            return UploadOutcome::Cancelled;
+            return (host, Some(UploadOutcome::Cancelled));
         }
         if idx > 0 {
             emit_progress(sent_total, &item.display_name, idx, true, &mut last_emit);
@@ -658,7 +720,7 @@ fn upload_to_remote(
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => return UploadOutcome::Failed(format!("启动 ssh 上传失败：{e}")),
+            Err(e) => return (host, Some(UploadOutcome::Failed(format!("启动 ssh 上传失败：{e}")))),
         };
 
         let mut write_err: Option<io::Error> = None;
@@ -671,10 +733,13 @@ fn upload_to_remote(
                             drop(stdin);
                             let _ = child.kill();
                             let _ = child.wait();
-                            return UploadOutcome::Failed(format!(
-                                "读取 {} 失败：{e}",
-                                path.display()
-                            ));
+                            return (
+                                host,
+                                Some(UploadOutcome::Failed(format!(
+                                    "读取 {} 失败：{e}",
+                                    path.display()
+                                ))),
+                            );
                         }
                     };
                     loop {
@@ -682,7 +747,7 @@ fn upload_to_remote(
                             drop(stdin);
                             let _ = child.kill();
                             let _ = child.wait();
-                            return UploadOutcome::Cancelled;
+                            return (host, Some(UploadOutcome::Cancelled));
                         }
                         let n = match file.read(&mut chunk_buf) {
                             Ok(0) => break,
@@ -691,10 +756,13 @@ fn upload_to_remote(
                                 drop(stdin);
                                 let _ = child.kill();
                                 let _ = child.wait();
-                                return UploadOutcome::Failed(format!(
-                                    "读取 {} 失败：{e}",
-                                    path.display()
-                                ));
+                                return (
+                                    host,
+                                    Some(UploadOutcome::Failed(format!(
+                                        "读取 {} 失败：{e}",
+                                        path.display()
+                                    ))),
+                                );
                             }
                         };
                         if let Err(e) = stdin.write_all(&chunk_buf[..n]) {
@@ -711,7 +779,7 @@ fn upload_to_remote(
                             drop(stdin);
                             let _ = child.kill();
                             let _ = child.wait();
-                            return UploadOutcome::Cancelled;
+                            return (host, Some(UploadOutcome::Cancelled));
                         }
                         if let Err(e) = stdin.write_all(chunk) {
                             write_err = Some(e);
@@ -727,15 +795,15 @@ fn upload_to_remote(
         if ctx.cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            return UploadOutcome::Cancelled;
+            return (host, Some(UploadOutcome::Cancelled));
         }
 
         let output = match child.wait_with_output() {
             Ok(o) => o,
-            Err(e) => return UploadOutcome::Failed(format!("等待 ssh 上传完成失败：{e}")),
+            Err(e) => return (host, Some(UploadOutcome::Failed(format!("等待 ssh 上传完成失败：{e}")))),
         };
         if ctx.cancel.load(Ordering::Relaxed) {
-            return UploadOutcome::Cancelled;
+            return (host, Some(UploadOutcome::Cancelled));
         }
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -751,19 +819,19 @@ fn upload_to_remote(
             } else {
                 format!("ssh 退出码 {}", output.status.code().unwrap_or(-1))
             };
-            return UploadOutcome::Failed(reason);
+            return (host, Some(UploadOutcome::Failed(reason)));
         }
         if let Some(e) = write_err {
-            return UploadOutcome::Failed(format!("向远端写入数据失败：{e}"));
+            return (host, Some(UploadOutcome::Failed(format!("向远端写入数据失败：{e}"))));
         }
         let remote_path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if remote_path.is_empty() {
-            return UploadOutcome::Failed("远端未返回保存路径".to_owned());
+            return (host, Some(UploadOutcome::Failed("远端未返回保存路径".to_owned())));
         }
         uploaded.push(remote_path);
     }
 
-    UploadOutcome::Done(uploaded)
+    (host, Some(UploadOutcome::Done(uploaded)))
 }
 
 fn shell_quote_remote_arg(s: &str) -> String {
@@ -832,16 +900,13 @@ impl TincApp {
         }
     }
 
-    /// 识别指定窗格当前是否处于 SSH 远端会话中：
+    /// 识别指定窗格当前是否处于 SSH 远端会话中（纯内存判断，不在 UI 线程执行 `ps` 或文件 I/O）：
     /// 1. Tinc 发起的 SSH 标签（带 OpenSSH ControlMaster 复用）；
     /// 2. `herdr-core`（`hc`）远端机器窗格；
-    /// 3. 本地 Shell 中手动运行的 `ssh`（优先 OSC 133 运行中命令块，其次无歧义 `ps` 探测）。
-    fn resolve_pane_ssh(
-        &self,
-        pane_id: u16,
-    ) -> Option<(SshSession, Option<(hc::HcConfig, String)>)> {
+    /// 3. 本地 Shell 中手动运行的 `ssh`（优先 OSC 133 运行中命令块，否则标记由后台 `ps` 探测）。
+    fn resolve_pane_ssh(&self, pane_id: u16) -> Option<SshTarget> {
         if let Some(session) = self.pane_ssh.get(&pane_id) {
-            return Some((session.clone(), None));
+            return Some(SshTarget::Session(session.clone()));
         }
         if let Some(hp) = self.hc_panes.get(&pane_id)
             && let Some((machine, _)) = hp.addr.split_once('/')
@@ -853,15 +918,16 @@ impl TincApp {
                 } else {
                     found.target.as_str()
                 };
-                return Some((
-                    ssh_session_for_target(target, Some(machine.to_owned())),
-                    None,
-                ));
+                return Some(SshTarget::Session(ssh_session_for_target(
+                    target,
+                    Some(machine.to_owned()),
+                )));
             }
-            return Some((
-                ssh_session_for_target(machine, Some(machine.to_owned())),
-                Some((self.hc_config.clone(), machine.to_owned())),
-            ));
+            return Some(SshTarget::HcMachine {
+                fallback: ssh_session_for_target(machine, Some(machine.to_owned())),
+                hc: self.hc_config.clone(),
+                machine: machine.to_owned(),
+            });
         }
         let pane = self.pane_by_id(pane_id)?;
         let running_ssh_cmd = pane
@@ -873,16 +939,14 @@ impl TincApp {
         if let Some(cmd) = running_ssh_cmd
             && let Some(session) = parse_ssh_command_args(cmd)
         {
-            return Some((session, None));
+            return Some(SshTarget::Session(session));
         }
         let proc_base = Path::new(&pane.process)
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or(&pane.process);
-        if proc_base == "ssh"
-            && let Some(session) = detect_ssh_from_ps()
-        {
-            return Some((session, None));
+        if proc_base == "ssh" {
+            return Some(SshTarget::DetectFromPs);
         }
         None
     }
@@ -894,25 +958,15 @@ impl TincApp {
     /// 返回 `true` 表示已接管处理；返回 `false` 时由调用方按普通文本粘贴。
     pub(super) fn paste_files_or_image(&mut self, pane_id: u16, text_empty: bool) -> bool {
         let files = read_clipboard_files();
-        if let Some((session, hc_resolve)) = self.resolve_pane_ssh(pane_id) {
+        if let Some(target) = self.resolve_pane_ssh(pane_id) {
             if !files.is_empty() {
-                self.start_remote_upload(
-                    pane_id,
-                    session,
-                    UploadPayload::Files(files),
-                    hc_resolve,
-                );
+                self.start_remote_upload(pane_id, target, UploadPayload::Files(files));
                 return true;
             }
             if text_empty
                 && let Some(png) = read_clipboard_image_png()
             {
-                self.start_remote_upload(
-                    pane_id,
-                    session,
-                    UploadPayload::ImagePng(png),
-                    hc_resolve,
-                );
+                self.start_remote_upload(pane_id, target, UploadPayload::ImagePng(png));
                 return true;
             }
             return false;
@@ -938,6 +992,7 @@ impl TincApp {
                 .spawn(move || {
                     let result = save_local_png(&dir, &png).map_err(|e| e.to_string());
                     let _ = tx.send(PasteEvent::LocalImageSaved {
+                        upload_id: None,
                         pane: pane_id,
                         result,
                     });
@@ -956,57 +1011,25 @@ impl TincApp {
         let Some(pane_id) = self.tabs.get(self.active).map(|t| t.id) else {
             return;
         };
-        if let Some((session, hc_resolve)) = self.resolve_pane_ssh(pane_id) {
-            self.start_remote_upload(
-                pane_id,
-                session,
-                UploadPayload::Files(vec![path.to_path_buf()]),
-                hc_resolve,
-            );
+        if let Some(target) = self.resolve_pane_ssh(pane_id) {
+            self.start_remote_upload(pane_id, target, UploadPayload::Files(vec![path.to_path_buf()]));
             return;
         }
         let quoted = format!("{} ", shell_quote_path(path));
         self.paste_text_to_active(&quoted);
     }
 
-    fn start_remote_upload(
-        &mut self,
-        pane_id: u16,
-        session: SshSession,
-        payload: UploadPayload,
-        hc_resolve: Option<(hc::HcConfig, String)>,
-    ) {
-        // 前置同步校验目录与大小上限，并提取进度条初始信息。
-        let (first_name, file_count, total) = match &payload {
+    fn start_remote_upload(&mut self, pane_id: u16, target: SshTarget, payload: UploadPayload) {
+        // 主线程仅做内存元数据提取，文件 `metadata` / `is_dir` 与 `ps` 探测全部放到后台线程。
+        let (first_name, file_count, initial_total) = match &payload {
             UploadPayload::Files(files) => {
-                if let Some(folder) = files.iter().find(|f| f.is_dir()) {
-                    let name = folder
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("文件夹");
-                    self.show_notice(format!("暂不支持自动上传文件夹「{name}」到远端"));
-                    return;
-                }
-                let total: u64 = files
-                    .iter()
-                    .filter_map(|f| std::fs::metadata(f).ok())
-                    .map(|m| m.len())
-                    .sum();
-                if total > MAX_UPLOAD {
-                    self.show_notice(format!(
-                        "文件总大小（{}）超过远端上传上限（{}）",
-                        format_size(total),
-                        format_size(MAX_UPLOAD)
-                    ));
-                    return;
-                }
                 let first_name = files
                     .first()
                     .and_then(|f| f.file_name())
                     .and_then(|n| n.to_str())
                     .unwrap_or("file")
                     .to_owned();
-                (first_name, files.len(), total)
+                (first_name, files.len(), 0)
             }
             UploadPayload::ImagePng(png) => {
                 let size = png.len() as u64;
@@ -1030,15 +1053,15 @@ impl TincApp {
         self.upload_seq = self.upload_seq.wrapping_add(1);
         let id = self.upload_seq;
         let cancel = Arc::new(AtomicBool::new(false));
-        let host = session.display_host.clone();
+        let initial_host = target.initial_host();
         self.upload_progress = Some(UploadProgress {
             id,
-            host: host.clone(),
+            host: initial_host,
             file_name: first_name,
             file_index: 0,
             file_count,
             sent: 0,
-            total,
+            total: initial_total,
             bytes_per_sec: 0.0,
             started_at: Instant::now(),
             cancel: Arc::clone(&cancel),
@@ -1047,6 +1070,7 @@ impl TincApp {
 
         let tx = self.paste_tx.clone();
         let wake = Arc::clone(&self.wake);
+        let local_png_dir = crate::paths::paste_cache_dir();
         let _ = std::thread::Builder::new()
             .name(format!("tinc-ssh-upload-{pane_id}"))
             .spawn(move || {
@@ -1056,14 +1080,16 @@ impl TincApp {
                     tx: tx.clone(),
                     wake: Arc::clone(&wake),
                 };
-                let outcome = upload_to_remote(session, payload, hc_resolve, ctx);
-                let _ = tx.send(PasteEvent::RemoteUploaded {
-                    id,
-                    pane: pane_id,
-                    host,
-                    outcome,
-                });
-                wake();
+                let (host, outcome) = upload_to_remote(target, payload, local_png_dir, pane_id, ctx);
+                if let Some(outcome) = outcome {
+                    let _ = tx.send(PasteEvent::RemoteUploaded {
+                        id,
+                        pane: pane_id,
+                        host,
+                        outcome,
+                    });
+                    wake();
+                }
             });
     }
 
@@ -1073,21 +1099,33 @@ impl TincApp {
         while let Ok(ev) = self.paste_rx.try_recv() {
             changed = true;
             match ev {
-                PasteEvent::LocalImageSaved { pane, result } => match result {
-                    Ok(path) => {
-                        let text = shell_quote_path(&path);
-                        if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
-                            self.paste_text_to_active(&text);
-                        } else {
-                            self.show_notice(format!("剪贴板图片已保存至 {text}"));
+                PasteEvent::LocalImageSaved {
+                    upload_id,
+                    pane,
+                    result,
+                } => {
+                    if let Some(id) = upload_id
+                        && self.upload_progress.as_ref().is_some_and(|u| u.id == id)
+                    {
+                        self.upload_progress = None;
+                    }
+                    match result {
+                        Ok(path) => {
+                            let text = shell_quote_path(&path);
+                            if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
+                                self.paste_text_to_active(&text);
+                            } else {
+                                self.show_notice(format!("剪贴板图片已保存至 {text}"));
+                            }
+                        }
+                        Err(err) => {
+                            self.show_notice(format!("保存剪贴板图片失败：{err}"));
                         }
                     }
-                    Err(err) => {
-                        self.show_notice(format!("保存剪贴板图片失败：{err}"));
-                    }
-                },
+                }
                 PasteEvent::RemoteProgress {
                     id,
+                    host,
                     sent,
                     total,
                     bytes_per_sec,
@@ -1098,6 +1136,7 @@ impl TincApp {
                     if let Some(up) = self.upload_progress.as_mut()
                         && up.id == id
                     {
+                        up.host = host;
                         up.sent = sent;
                         up.total = total;
                         up.bytes_per_sec = bytes_per_sec;
@@ -1128,6 +1167,16 @@ impl TincApp {
                                 self.show_notice(format!("已上传至 {host}：{text}"));
                             }
                         }
+                        UploadOutcome::FallbackLocalFiles(files) => {
+                            let text = files
+                                .iter()
+                                .map(|p| shell_quote_path(p))
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
+                                self.paste_text_to_active(&text);
+                            }
+                        }
                         UploadOutcome::Cancelled => {}
                         UploadOutcome::Failed(err) => {
                             self.show_notice(format!("上传到 {host} 失败：{err}"));
@@ -1139,6 +1188,29 @@ impl TincApp {
         changed
     }
 }
+
+fn shell_quote_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b':' | b'@')
+        })
+    {
+        return s.into_owned();
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -1190,4 +1262,11 @@ mod tests {
         assert_eq!(s.display_host, "10.0.0.5");
         assert_eq!(s.ssh_args, vec!["-p", "2200", "--", "ubuntu@10.0.0.5"]);
     }
+
+    #[test]
+    fn shell_quote_path_escapes_spaces_and_single_quotes() {
+        assert_eq!(shell_quote_path(Path::new("/tmp/a_b-1.txt")), "/tmp/a_b-1.txt");
+        assert_eq!(shell_quote_path(Path::new("/tmp/my file's.txt")), "'/tmp/my file'\\''s.txt'");
+    }
 }
+
