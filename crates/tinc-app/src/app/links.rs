@@ -111,9 +111,10 @@ impl TincApp {
             }
         }
 
-        // 3. 识别任意本地文件/目录路径（支持绝对路径、~/、相对 cwd 与 :行[:列] 后缀）。
+        // 3. 复用共享 `terminal::locate::locations` 识别本地文件/目录路径
+        // （支持绝对路径、~/、无分隔符纯文件名、:行[:列]、tsc `path(行,列)` 与 Python 调用栈）。
         if let Some((s, e, path, target_line, target_col)) =
-            local_path_at_col(logical_text(line), col, &tab.cwd)
+            local_path_at_col(line, col, &tab.cwd)
         {
             let label = format_local_label(&path, target_line, target_col);
             return Some(HoveredLink {
@@ -297,62 +298,26 @@ fn should_confirm_executable(path: &Path, bundle_id: Option<&str>) -> bool {
     false
 }
 
-/// 在终端行内定位包含 `col` 的本地文件或目录路径（支持绝对路径、`~/`、相对 `cwd` 与 `:行[:列]`）。
+/// 复用共享 `terminal::locate::locations(line, true)` 在终端行内定位包含 `col` 的本地文件或目录路径。
 fn local_path_at_col(
-    text: &str,
+    line: &winc_pty::protocol::Line,
     col: usize,
     cwd: &[u8],
 ) -> Option<(usize, usize, PathBuf, Option<u32>, Option<u32>)> {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if start >= i {
-            break;
-        }
-        let mut s = start;
-        let mut e = i;
-        while s < e && matches!(bytes[s], b'\'' | b'"' | b'`' | b'(' | b'[' | b'<' | b'{') {
-            s += 1;
-        }
-        while e > s
-            && matches!(
-                bytes[e - 1],
-                b'\'' | b'"' | b'`' | b')' | b']' | b'>' | b'}' | b',' | b';' | b':'
-            )
-        {
-            e -= 1;
-        }
-        if s >= e {
+    for loc in terminal::locate::locations(line, true) {
+        if col < loc.start || col >= loc.end {
             continue;
         }
-        let start_col = col_at(text, s);
-        let end_col = col_at(text, e);
-        if col < start_col || col >= end_col {
-            continue;
-        }
-        let token = &text[s..e];
-        if token.contains("://") || matches!(token, "." | "..") {
+        if loc.path.contains("://") {
             return None;
         }
-        // 优先尝试完整路径（避免误拆文件名本身含 `:数字` 的文件）。
-        if let Some(resolved) = resolve_local_candidate(token, cwd) {
-            return Some((start_col, end_col, resolved, None, None));
+        let resolved = resolve_local_candidate(&loc.path, cwd)?;
+        let target_line = loc.line.and_then(|v| u32::try_from(v).ok());
+        let target_col = loc.col.and_then(|v| u32::try_from(v).ok());
+        if target_line.is_some() && !resolved.is_file() {
+            return Some((loc.start, loc.end, resolved, None, None));
         }
-        // 回退尝试拆分末尾 `:行[:列]`。
-        if let Some((path_part, target_line, target_col)) = split_line_col(token)
-            && let Some(resolved) = resolve_local_candidate(path_part, cwd)
-            && resolved.is_file()
-        {
-            return Some((start_col, end_col, resolved, Some(target_line), target_col));
-        }
-        return None;
+        return Some((loc.start, loc.end, resolved, target_line, target_col));
     }
     None
 }
@@ -392,32 +357,48 @@ fn resolve_local_candidate(raw: &str, cwd: &[u8]) -> Option<PathBuf> {
     None
 }
 
-/// 拆分路径末尾的 `:行` 或 `:行:列`（行号和列号均从 1 起）。
-fn split_line_col(token: &str) -> Option<(&str, u32, Option<u32>)> {
-    let (head, last) = token.rsplit_once(':')?;
-    let last_num = last.parse::<u32>().ok().filter(|&n| n >= 1)?;
-    if head.is_empty() {
-        return None;
-    }
-    if let Some((path_part, prev)) = head.rsplit_once(':')
-        && !path_part.is_empty()
-        && let Ok(line_num) = prev.parse::<u32>()
-        && line_num >= 1
-    {
-        return Some((path_part, line_num, Some(last_num)));
-    }
-    Some((head, last_num, None))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winc_pty::protocol::Line;
+
+    fn test_line(text: &str) -> Line {
+        Line {
+            text: text.to_owned(),
+            runs: Vec::new(),
+            marks: Default::default(),
+            wrapped: false,
+        }
+    }
 
     #[test]
-    fn split_line_col_parses_file_positions() {
-        assert_eq!(split_line_col("src/main.rs:42"), Some(("src/main.rs", 42, None)));
-        assert_eq!(split_line_col("src/main.rs:42:9"), Some(("src/main.rs", 42, Some(9))));
-        assert_eq!(split_line_col("src/main.rs"), None);
+    fn local_path_at_col_supports_tsc_python_and_bare_names() {
+        let dir = std::env::temp_dir().join(format!("tinc_links_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("src"));
+        let ts_file = dir.join("src/app.ts");
+        let py_file = dir.join("app.py");
+        let mk_file = dir.join("Makefile");
+        std::fs::write(&ts_file, "").unwrap();
+        std::fs::write(&py_file, "").unwrap();
+        std::fs::write(&mk_file, "").unwrap();
+        let cwd = dir.to_string_lossy().as_bytes().to_vec();
+
+        let tsc = test_line("src/app.ts(12,5): error TS2304");
+        let (_, _, path, line, col) = local_path_at_col(&tsc, 2, &cwd).unwrap();
+        assert_eq!(path, std::fs::canonicalize(&ts_file).unwrap());
+        assert_eq!((line, col), (Some(12), Some(5)));
+
+        let py = test_line(r#"  File "app.py", line 42, in main"#);
+        let (_, _, path, line, col) = local_path_at_col(&py, 10, &cwd).unwrap();
+        assert_eq!(path, std::fs::canonicalize(&py_file).unwrap());
+        assert_eq!((line, col), (Some(42), None));
+
+        let bare = test_line("Makefile");
+        let (_, _, path, line, col) = local_path_at_col(&bare, 1, &cwd).unwrap();
+        assert_eq!(path, std::fs::canonicalize(&mk_file).unwrap());
+        assert_eq!((line, col), (None, None));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

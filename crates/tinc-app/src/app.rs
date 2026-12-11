@@ -56,7 +56,7 @@ use winc_pty::protocol::{
     Theme as PtyTheme, ToHelper, VERSION,
 };
 use winit::dpi::{LogicalPosition, LogicalSize};
-use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta};
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
@@ -450,6 +450,16 @@ pub struct TincApp {
     last_click: Option<Click>,
     /// 顶栏空白处连击记录（双击缩放）。
     title_click: Option<Instant>,
+    /// 左键按在顶栏/浮层一次性动作按钮上时记录的目标（松开仍在同一按钮才触发）。
+    deferred_header_hit: Option<HeaderHit>,
+    /// 左键按在确认弹窗按钮上时记录的目标（松开仍在同一按钮才触发）。
+    deferred_confirm_hit: Option<ConfirmHit>,
+    /// `⌘/Ctrl+滚轮` 缩放字号的累积量。
+    wheel_zoom_acc: f32,
+    /// 当前触控板手势是否从开始即处于字号缩放模式。
+    wheel_zooming: bool,
+    /// 双指捏合缩放字号的累积相对缩放量。
+    pinch_acc: f32,
     /// `winc-pty` 客户端连接。
     pub client: Option<Client>,
     /// `winc-pty` 握手是否完成。
@@ -644,6 +654,11 @@ impl TincApp {
             last_mouse_cell: None,
             last_click: None,
             title_click: None,
+            deferred_header_hit: None,
+            deferred_confirm_hit: None,
+            wheel_zoom_acc: 0.0,
+            wheel_zooming: false,
+            pinch_acc: 0.0,
             client: None,
             ready: false,
             crashed: false,
@@ -1020,11 +1035,31 @@ impl TincApp {
         self.save_config();
     }
 
+    /// 按 1pt 步进放大或缩小终端字号（范围 `8..=32`），改动立即生效并写回配置。
+    pub(super) fn step_terminal_font_size(&mut self, up: bool) {
+        let current = self.config.terminal_size.unwrap_or(crate::theme::CODE_FONT);
+        let next = if up {
+            (current + 1.0).min(32.0)
+        } else {
+            (current - 1.0).max(8.0)
+        };
+        if (next - current).abs() < 0.01 {
+            return;
+        }
+        self.config.terminal_size = Some(next);
+        self.save_config();
+    }
+
     /// 处理窗口焦点变化。
     pub fn on_focus(&mut self, focused: bool) {
         self.focused = focused;
         if !focused {
             self.option_side = (false, false);
+            self.deferred_header_hit = None;
+            self.deferred_confirm_hit = None;
+            self.wheel_zoom_acc = 0.0;
+            self.wheel_zooming = false;
+            self.pinch_acc = 0.0;
         }
         self.reset_blink();
         if focused {

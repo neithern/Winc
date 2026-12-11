@@ -1,6 +1,12 @@
-//! 鼠标悬停提示、指针图标、点击/拖选/分屏拖拽与滚轮滚动处理。
+//! 鼠标悬停提示、指针图标、点击/拖选/分屏拖拽与滚轮/捏合缩放处理。
 
 use super::*;
+
+/// 触控板按住主修饰键调整字号时，每调整一档所需的滚动距离（逻辑像素，对齐 Winc）。
+const ZOOM_WHEEL_PIXELS: f32 = 48.0;
+
+/// 双指捏合调整字号时，每调整一档所需的相对缩放量（对齐 Winc）。
+const FONT_PINCH_STEP: f32 = 0.1;
 
 impl TincApp {
     /// 返回顶栏或查找条按钮对应的工具提示文案与快捷键（与 Winc 保持一致）。
@@ -330,15 +336,91 @@ impl TincApp {
         }
     }
 
+    /// 判断顶栏/浮层命中项是否为一次性动作按钮（左键松开且仍在同一按钮上才触发，对齐 Winc `fac48080`）。
+    fn is_deferred_header_hit(hit: HeaderHit) -> bool {
+        !matches!(
+            hit,
+            HeaderHit::Tab(_) | HeaderHit::ConnectMenu | HeaderHit::FindBar
+        )
+    }
+
+    /// 执行顶栏/浮层一次性动作按钮。
+    fn execute_header_hit(&mut self, hit: HeaderHit) {
+        match hit {
+            HeaderHit::Close(i) => self.close_tab(i),
+            HeaderHit::New => self.new_tab(self.active_cwd()),
+            HeaderHit::AgentPanel => self.toggle_agent_panel(),
+            HeaderHit::Split => self.split_active_tab(),
+            HeaderHit::ZoomPane => self.toggle_zoom_pane(),
+            HeaderHit::BroadcastInput => self.toggle_broadcast_input(),
+            HeaderHit::LockPane => self.toggle_lock_active_pane(),
+            HeaderHit::Find => {
+                let on_active = self.find.as_ref().is_some_and(|f| {
+                    self.tabs.get(self.active).is_some_and(|t| t.id == f.tab)
+                });
+                if on_active {
+                    self.close_find();
+                } else {
+                    self.open_find();
+                }
+            }
+            HeaderHit::Restart => self.restart_active_tab(),
+            HeaderHit::FindPrev => self.step_find(true),
+            HeaderHit::FindNext => self.step_find(false),
+            HeaderHit::FindClose => self.close_find(),
+            HeaderHit::FindCase => {
+                if let Some(find) = &mut self.find {
+                    find.case_sensitive = !find.case_sensitive;
+                }
+                self.recompute_find();
+                self.request_redraw();
+            }
+            HeaderHit::FindWord => {
+                if let Some(find) = &mut self.find {
+                    find.whole_word = !find.whole_word;
+                }
+                self.recompute_find();
+                self.request_redraw();
+            }
+            HeaderHit::FindRegex => {
+                if let Some(find) = &mut self.find {
+                    find.regex = !find.regex;
+                }
+                self.recompute_find();
+                self.request_redraw();
+            }
+            HeaderHit::DismissError => {
+                self.error = None;
+                self.error_until = None;
+                self.request_redraw();
+            }
+            HeaderHit::CancelUpload => {
+                self.cancel_upload();
+            }
+            HeaderHit::Tab(_) | HeaderHit::ConnectMenu | HeaderHit::FindBar => {}
+        }
+    }
+
     /// 处理鼠标按键。
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) {
         let (x, y) = self.mouse;
         if self.confirm.is_some() {
-            if state == ElementState::Pressed && button == MouseButton::Left {
-                match self.confirm.as_ref().and_then(|c| c.hit_at(x, y)) {
-                    Some(ConfirmHit::Confirm) => self.accept_confirm(),
-                    Some(ConfirmHit::Cancel) => self.dismiss_confirm(),
-                    None => {}
+            if button == MouseButton::Left {
+                match state {
+                    ElementState::Pressed => {
+                        self.deferred_confirm_hit = self.confirm.as_ref().and_then(|c| c.hit_at(x, y));
+                    }
+                    ElementState::Released => {
+                        let pressed = self.deferred_confirm_hit.take();
+                        let current = self.confirm.as_ref().and_then(|c| c.hit_at(x, y));
+                        if pressed.is_some() && pressed == current {
+                            match pressed {
+                                Some(ConfirmHit::Confirm) => self.accept_confirm(),
+                                Some(ConfirmHit::Cancel) => self.dismiss_confirm(),
+                                None => {}
+                            }
+                        }
+                    }
                 }
             }
             return;
@@ -535,6 +617,20 @@ impl TincApp {
         }
         if state == ElementState::Released {
             self.auto_scroll_at = None;
+            if button == MouseButton::Left
+                && let Some(pressed) = self.deferred_header_hit.take()
+            {
+                let current = self
+                    .header_hits
+                    .iter()
+                    .find(|(r, _)| r.contains(x, y))
+                    .map(|&(_, hit)| hit);
+                if current == Some(pressed) {
+                    self.execute_header_hit(pressed);
+                }
+                self.update_cursor_icon();
+                return;
+            }
             match std::mem::replace(&mut self.drag, Drag::None) {
                 Drag::Select => {
                     if let Some(point) = self.pending_click_move.take() {
@@ -592,7 +688,12 @@ impl TincApp {
         }
 
         if button == MouseButton::Left {
+            self.deferred_header_hit = None;
             if let Some(&(rect, hit)) = self.header_hits.iter().find(|(r, _)| r.contains(x, y)) {
+                if Self::is_deferred_header_hit(hit) {
+                    self.deferred_header_hit = Some(hit);
+                    return;
+                }
                 match hit {
                     HeaderHit::Tab(i) => {
                         self.activate_tab(i);
@@ -611,62 +712,13 @@ impl TincApp {
                             };
                         }
                     }
-                    HeaderHit::Close(i) => self.close_tab(i),
-                    HeaderHit::New => self.new_tab(self.active_cwd()),
                     HeaderHit::ConnectMenu => self.show_connect_menu(rect.x, rect.bottom() + 2.0),
-                    HeaderHit::AgentPanel => self.toggle_agent_panel(),
-                    HeaderHit::Split => self.split_active_tab(),
-                    HeaderHit::ZoomPane => self.toggle_zoom_pane(),
-                    HeaderHit::BroadcastInput => self.toggle_broadcast_input(),
-                    HeaderHit::LockPane => self.toggle_lock_active_pane(),
-                    HeaderHit::Find => {
-                        let on_active = self.find.as_ref().is_some_and(|f| {
-                            self.tabs.get(self.active).is_some_and(|t| t.id == f.tab)
-                        });
-                        if on_active {
-                            self.close_find();
-                        } else {
-                            self.open_find();
-                        }
-                    }
-                    HeaderHit::Restart => self.restart_active_tab(),
-                    HeaderHit::FindPrev => self.step_find(true),
-                    HeaderHit::FindNext => self.step_find(false),
-                    HeaderHit::FindClose => self.close_find(),
-                    HeaderHit::FindCase => {
-                        if let Some(find) = &mut self.find {
-                            find.case_sensitive = !find.case_sensitive;
-                        }
-                        self.recompute_find();
-                        self.request_redraw();
-                    }
-                    HeaderHit::FindWord => {
-                        if let Some(find) = &mut self.find {
-                            find.whole_word = !find.whole_word;
-                        }
-                        self.recompute_find();
-                        self.request_redraw();
-                    }
-                    HeaderHit::FindRegex => {
-                        if let Some(find) = &mut self.find {
-                            find.regex = !find.regex;
-                        }
-                        self.recompute_find();
-                        self.request_redraw();
-                    }
                     HeaderHit::FindBar => {
                         self.set_focus(Focus::Find);
                         self.reset_blink();
                         self.request_redraw();
                     }
-                    HeaderHit::DismissError => {
-                        self.error = None;
-                        self.error_until = None;
-                        self.request_redraw();
-                    }
-                    HeaderHit::CancelUpload => {
-                        self.cancel_upload();
-                    }
+                    _ => {}
                 }
                 return;
             }
@@ -861,8 +913,83 @@ impl TincApp {
         }
     }
 
-    /// 处理滚轮事件（设置页滚动、标签栏横向滚动、备用屏鼠标/方向键上报或终端平滑回滚）。
-    pub fn on_wheel(&mut self, delta: MouseScrollDelta) {
+    /// 处理触控板双指捏合手势（放大为正，累积满 [`FONT_PINCH_STEP`] 步进调整终端字号，对齐 Winc `cecad612`）。
+    pub fn on_pinch(&mut self, delta: f32) {
+        if self.confirm.is_some() || self.settings.open || self.agent_panel.open {
+            self.pinch_acc = 0.0;
+            return;
+        }
+        if self.mouse.1 < TOP_BAR {
+            self.pinch_acc = 0.0;
+            return;
+        }
+        self.pinch_acc += delta;
+        if self.pinch_acc.abs() >= FONT_PINCH_STEP {
+            let up = self.pinch_acc > 0.0;
+            self.pinch_acc = 0.0;
+            self.dismiss_tooltip();
+            self.step_terminal_font_size(up);
+        }
+    }
+
+    /// 按住主修饰键（macOS 为 `⌘`，其他平台为 `Ctrl`）滚动滚轮时步进缩放终端字号（对齐 Winc `f8b3a72b`）。
+    fn try_wheel_zoom(&mut self, delta: MouseScrollDelta, phase: TouchPhase) -> bool {
+        let keys = self.modifiers;
+        let primary = if cfg!(target_os = "macos") {
+            keys.super_key() && !keys.control_key()
+        } else {
+            keys.control_key() && !keys.super_key()
+        };
+        let held = self.config.wheel_zoom != Some(false)
+            && primary
+            && !keys.shift_key()
+            && !keys.alt_key();
+        let in_terminal = self.mouse.1 >= TOP_BAR;
+        let amount = match delta {
+            MouseScrollDelta::LineDelta(_, y) => {
+                if !held || !in_terminal {
+                    self.wheel_zoom_acc = 0.0;
+                    return false;
+                }
+                if cfg!(target_os = "macos") {
+                    y.signum()
+                } else {
+                    y
+                }
+            }
+            MouseScrollDelta::PixelDelta(pos) => {
+                if matches!(phase, TouchPhase::Started) {
+                    self.wheel_zooming = held && in_terminal;
+                    self.wheel_zoom_acc = 0.0;
+                }
+                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    let was_zooming = self.wheel_zooming;
+                    self.wheel_zooming = false;
+                    self.wheel_zoom_acc = 0.0;
+                    return was_zooming;
+                }
+                if !self.wheel_zooming {
+                    return false;
+                }
+                if !held {
+                    return true;
+                }
+                let scale = self.renderer.as_ref().map_or(1.0, |r| r.scale());
+                pos.y as f32 / scale / ZOOM_WHEEL_PIXELS
+            }
+        };
+        self.wheel_zoom_acc += amount;
+        if self.wheel_zoom_acc.abs() >= 1.0 {
+            let up = self.wheel_zoom_acc > 0.0;
+            self.wheel_zoom_acc = 0.0;
+            self.dismiss_tooltip();
+            self.step_terminal_font_size(up);
+        }
+        true
+    }
+
+    /// 处理滚轮事件（设置页滚动、标签栏横向滚动、`⌘/Ctrl+滚轮` 缩放、备用屏鼠标/方向键上报或终端平滑回滚）。
+    pub fn on_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
         if self.confirm.is_some() {
             return;
         }
@@ -905,6 +1032,9 @@ impl TincApp {
             };
             self.tab_scroll = (self.tab_scroll - dx).clamp(0.0, self.tab_max_scroll);
             self.request_redraw();
+            return;
+        }
+        if self.try_wheel_zoom(delta, phase) {
             return;
         }
         let delta_lines = match delta {
