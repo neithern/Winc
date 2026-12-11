@@ -26,6 +26,7 @@ pub(crate) mod layout;
 use layout::{PaneDir, SplitAxis, SplitDivider, TabLayout};
 mod menu_ops;
 mod mouse;
+pub(crate) mod output;
 pub(crate) mod paste;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
 pub mod settings;
@@ -939,7 +940,12 @@ impl TincApp {
             || self.config.terminal_font_weight != config.terminal_font_weight
             || self.config.editor_font != config.editor_font
             || self.config.editor_font_weight != config.editor_font_weight;
+        let turned_off_restore_output = self.config.terminal_restore_output != Some(false)
+            && config.terminal_restore_output == Some(false);
         self.config = config;
+        if turned_off_restore_output {
+            self.stop_terminal_outputs();
+        }
         if fonts_changed {
             let _ = self.apply_fonts();
         }

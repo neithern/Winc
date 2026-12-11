@@ -134,6 +134,7 @@ impl Page {
                     K::CopyOnSelect,
                     K::ClickToMoveCursor,
                     K::WheelZoom,
+                    K::RestoreOutput,
                     K::ConfirmClose,
                 ];
                 if cfg!(target_os = "macos") {
@@ -237,6 +238,8 @@ pub(crate) enum SettingKey {
     ShellIntegration,
     /// 内置提示符样式。
     Prompt,
+    /// 恢复终端上次输出。
+    RestoreOutput,
     /// 关闭忙碌终端前确认。
     ConfirmClose,
     /// 终端后端（内置 PTY 或 herdr-core）。
@@ -256,7 +259,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 30] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 31] = [
     SettingKey::ThemeMode,
     SettingKey::Zoom,
     SettingKey::WindowOpacity,
@@ -283,6 +286,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 30] = [
     SettingKey::CopyOnSelect,
     SettingKey::ClickToMoveCursor,
     SettingKey::WheelZoom,
+    SettingKey::RestoreOutput,
     SettingKey::ConfirmClose,
     SettingKey::QuickTerminalHotkey,
     SettingKey::QuickTerminalHeight,
@@ -425,6 +429,12 @@ impl SettingKey {
                 Some("按住 ⌘（非 macOS 为 Ctrl）滚动滚轮以缩放终端字号"),
                 "wheel zoom scroll font size pinch 滚轮 缩放 字号 触控板",
             ),
+            SettingKey::RestoreOutput => (
+                Page::Terminal,
+                t!("settings-terminal-restore-output"),
+                Some(t!("settings-terminal-restore-output-desc")),
+                "restore output history restart crash 恢复 输出 重启 崩溃 会话",
+            ),
             SettingKey::ConfirmClose => (
                 Page::Terminal,
                 t!("settings-terminal-confirm-close"),
@@ -538,6 +548,8 @@ pub(crate) enum Hit {
     ShellIntegration,
     /// 自定义提示符开关。
     Prompt,
+    /// 恢复终端输出开关。
+    RestoreOutput,
     /// 关闭忙碌终端确认开关。
     ConfirmClose,
     /// 切换终端后端（内置 PTY 或 herdr-core）。
@@ -972,6 +984,7 @@ pub(crate) fn is_changed(
         SettingKey::BoldBright => config.terminal_bold_is_bright == Some(true),
         SettingKey::ShellIntegration => config.terminal_shell_integration == Some(false),
         SettingKey::Prompt => config.terminal_prompt == Some(false),
+        SettingKey::RestoreOutput => config.terminal_restore_output == Some(false),
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
         SettingKey::HcShowInHerdr => !hc.show_in_herdr,
@@ -1168,6 +1181,11 @@ pub(crate) fn apply_hit(
             config.terminal_prompt = Some(!on);
             HitEffect::ConfigChanged
         }
+        Hit::RestoreOutput => {
+            let on = config.terminal_restore_output != Some(false);
+            config.terminal_restore_output = Some(!on);
+            HitEffect::ConfigChanged
+        }
         Hit::ConfirmClose => {
             let on = config.terminal_confirm_close != Some(false);
             config.terminal_confirm_close = Some(!on);
@@ -1239,6 +1257,7 @@ pub(crate) fn apply_hit(
                 SettingKey::BoldBright => config.terminal_bold_is_bright = None,
                 SettingKey::ShellIntegration => config.terminal_shell_integration = None,
                 SettingKey::Prompt => config.terminal_prompt = None,
+                SettingKey::RestoreOutput => config.terminal_restore_output = None,
                 SettingKey::ConfirmClose => config.terminal_confirm_close = None,
                 SettingKey::TerminalBackend => {
                     hc.backend = TerminalBackend::Local;

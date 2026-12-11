@@ -33,6 +33,7 @@ impl TincApp {
                         share: p.share,
                         hc: hc_addr,
                         hc_attached,
+                        output: p.output.clone(),
                     }
                 })
                 .collect();
@@ -187,6 +188,7 @@ impl TincApp {
             return;
         }
         let old_id = tab.id;
+        let had_output = tab.output.is_some();
         let cwd = tab.cwd.clone();
         let name = tab.name.clone();
         let saved_shell = tab.shell.clone();
@@ -198,7 +200,18 @@ impl TincApp {
         self.next_id = self.next_id.wrapping_add(1);
         let new_id = self.next_id;
         let env = local_env(&self.config, self.window_key, new_id);
+        let output = self.start_pane_output(None);
+        let (output_name, record) = match output {
+            Some(out) => (Some(out.name), Some(out.record)),
+            None => (None, None),
+        };
         if let Some(client) = &self.client {
+            if had_output {
+                client.send(&ToHelper::Record {
+                    tab: old_id,
+                    save: false,
+                });
+            }
             client.send(&ToHelper::Close { tab: old_id });
             client.send(&ToHelper::Spawn {
                 tab: new_id,
@@ -212,13 +225,14 @@ impl TincApp {
                 integration,
                 banner: Vec::new(),
                 replay: Vec::new(),
-                record: None,
+                record,
             });
         }
         let mut fresh = TermTab::new(new_id, size);
         fresh.cwd = cwd;
         fresh.name = name;
         fresh.shell = saved_shell;
+        fresh.output = output_name;
         let (mut all, at) = take_group(&mut self.tabs, self.active);
         if let Some(slot) = all.get_mut(at) {
             fresh.share = slot.share;
@@ -237,6 +251,7 @@ impl TincApp {
         self.pane_ssh.remove(&old_id);
         self.external_writes.remove(&old_id);
         self.requests.retain(|&(_, tid, _)| tid != old_id);
+        self.mark_state_dirty();
         self.request_redraw();
     }
 
@@ -590,7 +605,14 @@ impl TincApp {
         {
             hc::spawn_kill(self.hc_config.clone(), hp.addr);
         }
+        let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());
         if let Some(client) = &self.client {
+            if had_output {
+                client.send(&ToHelper::Record {
+                    tab: id,
+                    save: false,
+                });
+            }
             client.send(&ToHelper::Close { tab: id });
         }
         let (mut all, at) = take_group(&mut self.tabs, index);
@@ -846,11 +868,14 @@ impl TincApp {
                         Arc::clone(&self.wake),
                     );
                 } else {
-                    let replay = if is_active_pane {
-                        self.take_welcome_replay_for(id)
-                    } else {
-                        Vec::new()
+                    let output = self.start_pane_output(saved_pane.output.as_deref());
+                    let (output_name, mut replay, record) = match output {
+                        Some(out) => (Some(out.name), out.replay, Some(out.record)),
+                        None => (None, Vec::new(), None),
                     };
+                    if is_active_pane {
+                        replay.extend_from_slice(&self.take_welcome_replay_for(id));
+                    }
                     let env = local_env(&self.config, self.window_key, id);
                     if let Some(client) = &self.client {
                         client.send(&ToHelper::Spawn {
@@ -865,9 +890,16 @@ impl TincApp {
                             integration: integration.clone(),
                             banner: Vec::new(),
                             replay,
-                            record: None,
+                            record,
                         });
                     }
+                    let mut pane = TermTab::new(id, size);
+                    pane.cwd = cwd;
+                    pane.share = saved_pane.share;
+                    pane.name = saved_tab.name.clone();
+                    pane.output = output_name;
+                    panes.push(pane);
+                    continue;
                 }
                 let mut pane = TermTab::new(id, size);
                 pane.cwd = cwd;
@@ -898,6 +930,7 @@ impl TincApp {
         if !self.tabs.is_empty() {
             self.active = saved.active.min(self.tabs.len() - 1);
             self.sync_terminal_sizes();
+            self.mark_state_dirty();
         }
     }
 
@@ -959,7 +992,12 @@ impl TincApp {
                     Arc::clone(&self.wake),
                 );
             } else {
-                let replay = self.take_welcome_replay_for(id);
+                let output = self.start_pane_output(None);
+                let (output_name, mut replay, record) = match output {
+                    Some(out) => (Some(out.name), out.replay, Some(out.record)),
+                    None => (None, Vec::new(), None),
+                };
+                replay.extend_from_slice(&self.take_welcome_replay_for(id));
                 let env = local_env(&self.config, self.window_key, id);
                 let (program, args) = self.spawn_shell(req.shell);
                 if let Some(client) = &self.client {
@@ -975,9 +1013,38 @@ impl TincApp {
                         integration: integration.clone(),
                         banner: Vec::new(),
                         replay,
-                        record: None,
+                        record,
                     });
                 }
+                if let Some(session) = req.ssh_session {
+                    self.pane_ssh.insert(id, session);
+                }
+                if let Some(tag) = req.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    self.pane_tags.insert(id, tag.to_owned());
+                }
+                let mut tab = TermTab::new(id, size);
+                tab.cwd = cwd;
+                tab.shell = explicit_label;
+                tab.output = output_name;
+                if let Some((parent_id, axis)) = req.split_into
+                    && let Some(index) = self
+                        .tabs
+                        .iter()
+                        .position(|t| t.panes().any(|pane| pane.id == parent_id))
+                {
+                    insert_pane(&mut self.tabs, index, tab);
+                    if let Some(layout) = self.split_layouts.get_mut(index) {
+                        layout.split_pane(parent_id, id, axis);
+                    } else {
+                        self.split_layouts.push(TabLayout::single(id));
+                    }
+                    self.active = index;
+                } else {
+                    self.tabs.push(tab);
+                    self.split_layouts.push(TabLayout::single(id));
+                    self.active = self.tabs.len() - 1;
+                }
+                continue;
             }
             if let Some(session) = req.ssh_session {
                 self.pane_ssh.insert(id, session);
