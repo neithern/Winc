@@ -147,7 +147,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         find,
         header,
         app.hover == Some(HeaderHit::Find),
-        app.find.is_some(),
+        app.find_bar_rect().is_some(),
     );
     icons::search(frame, center(find), 1.0, p.text_muted, header);
     hits.push((find, HeaderHit::Find));
@@ -1238,7 +1238,10 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>) {
         .as_ref()
         .map_or(0.0, |_| (small * LINE_HEIGHT_RATIO).round());
     let height = NOTICE_H + detail_h;
-    let top = if app.find.is_some() {
+    let top = if app
+        .find_bar_rect()
+        .is_some_and(|bar| bar.right() > body.right() - 40.0 && bar.y < body.y + 60.0)
+    {
         body.y + NOTICE_MARGIN + 44.0
     } else {
         body.y + NOTICE_MARGIN

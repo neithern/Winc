@@ -1258,7 +1258,7 @@ impl TincApp {
                     find.stale = true;
                 }
                 if active {
-                    self.fetch_missing_history();
+                    self.fetch_missing_history_for(id);
                 }
                 self.notify_ipc_waiters(id, WaitEvent::Frame);
                 active
@@ -1769,6 +1769,9 @@ impl TincApp {
         } else {
             layout.zoomed = Some(active_id);
         }
+        if self.focus == Focus::Find && self.find_bar_rect().is_none() {
+            self.set_focus(Focus::Terminal);
+        }
         self.sync_terminal_sizes();
         self.request_redraw();
     }
@@ -2169,6 +2172,14 @@ impl TincApp {
             .is_some();
         let (all, _) = take_group(&mut self.tabs, self.active);
         put_group(&mut self.tabs, self.active, all, at);
+        if self.focus == Focus::Find
+            && self
+                .find
+                .as_ref()
+                .is_some_and(|f| self.tabs.get(self.active).is_some_and(|t| t.id != f.tab))
+        {
+            self.set_focus(Focus::Terminal);
+        }
         if was_zoomed {
             self.sync_terminal_sizes();
         }
@@ -2462,8 +2473,43 @@ impl TincApp {
             });
             tab.reveal(start.line);
         }
-        self.fetch_missing_history();
+        self.clear_find_bar(tab_id, start, end);
+        self.fetch_missing_history_for(tab_id);
         self.request_redraw();
+    }
+
+    /// 若当前高亮命中被窗格右上角查找条遮挡，向下滚动留出空间。
+    fn clear_find_bar(&mut self, tab_id: u16, start: Point, end: Point) {
+        let Some(bar) = self.find_bar_rect() else {
+            return;
+        };
+        let Some(card) = self.pane_rect_by_id(tab_id) else {
+            return;
+        };
+        let grid = Self::grid_rect_for(card);
+        let lh = self.fonts.terminal_line_height;
+        let cell = self.metrics.terminal_cell;
+        let delta = {
+            let Some(tab) = self.pane_by_id(tab_id) else {
+                return;
+            };
+            let (first, cut) = tab.viewport();
+            let origin = grid.y - cut * lh;
+            let display = tab.display_of(start.line);
+            let y = origin + display.saturating_sub(first) as f32 * lh;
+            let right = grid.x + end.col as f32 * cell;
+            if display >= first && y < bar.bottom() && right > bar.x {
+                Some(f64::from(((bar.bottom() - y) / lh.max(1.0)).ceil()))
+            } else {
+                None
+            }
+        };
+        if let Some(delta) = delta
+            && let Some(tab) = self.pane_by_id_mut(tab_id)
+        {
+            let (pos, _) = tab.scroll_position();
+            tab.set_scroll_position(pos + delta);
+        }
     }
 
     /// 在命令块之间跳转（`⌘↑` / `⌘↓`）。
@@ -2835,17 +2881,24 @@ impl TincApp {
         Rect::new(card.x, card.y, card.w, PAD + lh)
     }
 
-    /// 右上角查找条位置。
+    /// 当前活动标签中指定窗格的可见卡片矩形（未显示或被放大隐藏时返回 `None`）。
+    pub(crate) fn pane_rect_by_id(&self, id: u16) -> Option<Rect> {
+        let tab = self.tabs.get(self.active)?;
+        let idx = tab.split_order().iter().position(|p| p.id == id)?;
+        self.pane_rects_opt(self.active, tab).get(idx).copied().flatten()
+    }
+
+    /// 目标窗格右上角查找条位置。
     pub(crate) fn find_bar_rect(&self) -> Option<Rect> {
-        self.find.as_ref()?;
-        let body = self.body_rect();
-        let w = FIND_W.min((body.w - 24.0).max(0.0));
+        let find = self.find.as_ref()?;
+        let card = self.pane_rect_by_id(find.tab)?;
+        let w = FIND_W.min((card.w - 24.0).max(0.0));
         if w < 140.0 {
             return None;
         }
         Some(Rect::new(
-            body.right() - 12.0 - w,
-            body.y + 6.0,
+            card.right() - 12.0 - w,
+            card.y + 6.0,
             w,
             TAB_HEIGHT + 4.0,
         ))
@@ -3004,13 +3057,19 @@ impl TincApp {
     }
 
     fn fetch_missing_history(&mut self) {
-        let Some((tab_id, range)) = self.tabs.get_mut(self.active).and_then(|tab| {
+        if let Some(id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.fetch_missing_history_for(id);
+        }
+    }
+
+    fn fetch_missing_history_for(&mut self, tab_id: u16) {
+        let Some(range) = self.pane_by_id_mut(tab_id).and_then(|tab| {
             let range = tab.missing()?;
             if tab.requested == Some(range) {
                 return None;
             }
             tab.requested = Some(range);
-            Some((tab.id, range))
+            Some(range)
         }) else {
             return;
         };
