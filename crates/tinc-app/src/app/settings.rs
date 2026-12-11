@@ -133,6 +133,7 @@ impl Page {
                     K::RightClick,
                     K::CopyOnSelect,
                     K::ClickToMoveCursor,
+                    K::WheelZoom,
                     K::ConfirmClose,
                 ];
                 if cfg!(target_os = "macos") {
@@ -228,6 +229,8 @@ pub(crate) enum SettingKey {
     CopyOnSelect,
     /// 在命令行内直接单击移动光标。
     ClickToMoveCursor,
+    /// 按住 ⌘/Ctrl 滚轮缩放终端字号。
+    WheelZoom,
     /// 粗体显示为亮色。
     BoldBright,
     /// Shell 集成。
@@ -253,7 +256,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 29] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 30] = [
     SettingKey::ThemeMode,
     SettingKey::Zoom,
     SettingKey::WindowOpacity,
@@ -279,6 +282,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 29] = [
     SettingKey::RightClick,
     SettingKey::CopyOnSelect,
     SettingKey::ClickToMoveCursor,
+    SettingKey::WheelZoom,
     SettingKey::ConfirmClose,
     SettingKey::QuickTerminalHotkey,
     SettingKey::QuickTerminalHeight,
@@ -415,6 +419,12 @@ impl SettingKey {
                 Some("在命令行内直接单击移动光标，不影响拖动选字（关闭后仍可 ⌥+单击）"),
                 "click cursor move prompt mouse 单击 光标 鼠标 命令行",
             ),
+            SettingKey::WheelZoom => (
+                Page::Terminal,
+                t!("settings-wheel-zoom"),
+                Some("按住 ⌘（非 macOS 为 Ctrl）滚动滚轮以缩放终端字号"),
+                "wheel zoom scroll font size pinch 滚轮 缩放 字号 触控板",
+            ),
             SettingKey::ConfirmClose => (
                 Page::Terminal,
                 t!("settings-terminal-confirm-close"),
@@ -520,6 +530,8 @@ pub(crate) enum Hit {
     CopyOnSelect,
     /// 命令行单击移动光标开关。
     ClickToMoveCursor,
+    /// 滚轮缩放终端字号开关。
+    WheelZoom,
     /// 粗体显示为亮色开关。
     BoldBright,
     /// Shell 集成开关。
@@ -956,6 +968,7 @@ pub(crate) fn is_changed(
             .is_some_and(|v| v != TerminalRightClick::Menu),
         SettingKey::CopyOnSelect => config.terminal_copy_on_select == Some(true),
         SettingKey::ClickToMoveCursor => !prefs.click_to_move_cursor,
+        SettingKey::WheelZoom => config.wheel_zoom == Some(false),
         SettingKey::BoldBright => config.terminal_bold_is_bright == Some(true),
         SettingKey::ShellIntegration => config.terminal_shell_integration == Some(false),
         SettingKey::Prompt => config.terminal_prompt == Some(false),
@@ -1136,6 +1149,11 @@ pub(crate) fn apply_hit(
             prefs.click_to_move_cursor = !prefs.click_to_move_cursor;
             HitEffect::PrefsChanged
         }
+        Hit::WheelZoom => {
+            let on = config.wheel_zoom != Some(false);
+            config.wheel_zoom = Some(!on);
+            HitEffect::ConfigChanged
+        }
         Hit::BoldBright => {
             config.terminal_bold_is_bright = Some(config.terminal_bold_is_bright != Some(true));
             HitEffect::ConfigChanged
@@ -1217,6 +1235,7 @@ pub(crate) fn apply_hit(
                     prefs.click_to_move_cursor = true;
                     return HitEffect::PrefsChanged;
                 }
+                SettingKey::WheelZoom => config.wheel_zoom = None,
                 SettingKey::BoldBright => config.terminal_bold_is_bright = None,
                 SettingKey::ShellIntegration => config.terminal_shell_integration = None,
                 SettingKey::Prompt => config.terminal_prompt = None,

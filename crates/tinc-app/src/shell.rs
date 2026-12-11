@@ -941,8 +941,11 @@ impl ApplicationHandler<TincEvent> for TincShell {
             WindowEvent::MouseInput { state, button, .. } => {
                 app.on_mouse_input(state, button);
             }
-            WindowEvent::MouseWheel { delta, .. } => {
-                app.on_wheel(delta);
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                app.on_wheel(delta, phase);
+            }
+            WindowEvent::PinchGesture { delta, .. } => {
+                app.on_pinch(delta as f32);
             }
             WindowEvent::RedrawRequested => {
                 app.redraw();

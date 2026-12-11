@@ -588,6 +588,16 @@ fn draw_setting_row(
             Hit::ClickToMoveCursor,
             clip,
         ),
+        SettingKey::WheelZoom => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.config.wheel_zoom != Some(false),
+            Hit::WheelZoom,
+            clip,
+        ),
         SettingKey::ShellIntegration => draw_switch_row(
             app,
             frame,
