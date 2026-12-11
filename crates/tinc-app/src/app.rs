@@ -164,6 +164,7 @@ pub(crate) struct PendingSpawn {
     pub cwd: Vec<u8>,
     pub split_into: Option<(u16, SplitAxis)>,
     pub shell: Option<(String, Vec<String>)>,
+    pub tag: Option<String>,
 }
 
 /// 终端网格左右与底部留白（逻辑像素）。
@@ -511,6 +512,8 @@ pub struct TincApp {
     requests: Vec<(u32, u16, ReqKind)>,
     /// 正在等待窗格状态/命令完成的事件驱动 IPC 请求。
     ipc_waiters: Vec<IpcWaiter>,
+    /// 窗格语义标签映射表（`pane_id -> tag`，供 Agent 按角色/任务名定位窗格）。
+    pub(crate) pane_tags: HashMap<u16, String>,
     /// Tinc 独立 `herdr-core` 后端配置（`hc.json`）。
     pub(crate) hc_config: hc::HcConfig,
     /// Tinc 独立交互偏好（`prefs.json`）。
@@ -599,6 +602,7 @@ impl TincApp {
                 cwd: Vec::new(),
                 split_into: None,
                 shell: None,
+                tag: None,
             }]
         };
         let saved_config = config.clone();
@@ -667,6 +671,7 @@ impl TincApp {
             next_request: 0,
             requests: Vec::new(),
             ipc_waiters: Vec::new(),
+            pane_tags: HashMap::new(),
             hc_config,
             prefs: settings::TincPrefs::load(),
             pending_click_move: None,
@@ -1620,6 +1625,7 @@ impl TincApp {
                 cwd,
                 split_into: None,
                 shell: None,
+                tag: None,
             });
             self.start_helper();
             self.flush_spawns();
@@ -1674,6 +1680,9 @@ impl TincApp {
         if let Some(layout) = self.split_layouts.get_mut(self.active) {
             layout.replace_pane(old_id, new_id);
         }
+        if let Some(tag) = self.pane_tags.remove(&old_id) {
+            self.pane_tags.insert(new_id, tag);
+        }
         self.requests.retain(|&(_, tid, _)| tid != old_id);
         self.request_redraw();
     }
@@ -1690,6 +1699,7 @@ impl TincApp {
             cwd,
             split_into: None,
             shell,
+            tag: None,
         });
         self.start_helper();
         self.flush_spawns();
@@ -1776,6 +1786,7 @@ impl TincApp {
             cwd,
             split_into: Some((id, axis)),
             shell: None,
+            tag: None,
         });
         self.start_helper();
         self.flush_spawns();
@@ -2125,6 +2136,7 @@ impl TincApp {
         if self.rect_select == Some(id) {
             self.rect_select = None;
         }
+        self.pane_tags.remove(&id);
         self.requests.retain(|&(_, tab_id, _)| tab_id != id);
         self.notify_ipc_waiters(id, WaitEvent::Closed);
         if self.find.as_ref().is_some_and(|f| f.tab == id) {
@@ -2741,6 +2753,9 @@ impl TincApp {
                         record: None,
                     });
                 }
+            }
+            if let Some(tag) = req.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                self.pane_tags.insert(id, tag.to_owned());
             }
             let mut tab = TermTab::new(id, size);
             tab.cwd = cwd;
