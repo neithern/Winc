@@ -526,7 +526,7 @@ impl TincApp {
                         }
                     }
                     HeaderHit::Close(i) => self.close_tab(i),
-                    HeaderHit::New => self.new_tab(Vec::new()),
+                    HeaderHit::New => self.new_tab(self.active_cwd()),
                     HeaderHit::ConnectMenu => self.show_connect_menu(rect.x, rect.bottom() + 2.0),
                     HeaderHit::Split => self.split_active_tab(),
                     HeaderHit::ZoomPane => self.toggle_zoom_pane(),

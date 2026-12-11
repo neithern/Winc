@@ -31,14 +31,10 @@ impl TincApp {
                 self.hc_available = self.settings.hc_bin_path.is_some();
                 self.request_redraw();
             }
-            MenuCommand::NewTab => self.new_tab(Vec::new()),
+            MenuCommand::NewTab => self.new_tab(self.active_cwd()),
             MenuCommand::NewTabWithShell(idx) => {
                 if let Some(choice) = self.shells.get(idx).cloned() {
-                    let cwd = self
-                        .tabs
-                        .get(self.active)
-                        .map(|t| t.cwd.clone())
-                        .unwrap_or_default();
+                    let cwd = self.active_cwd();
                     self.new_tab_with_shell(cwd, Some((choice.program, choice.args)));
                 }
             }
