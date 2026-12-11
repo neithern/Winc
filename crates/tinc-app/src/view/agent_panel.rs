@@ -294,12 +294,36 @@ fn draw_entry_row(
     }
 
     let (dot_color, state_label) = status_visual(p, entry);
-    let dot = Rect::new(row.x + 9.0, row.y + 12.0, 7.0, 7.0);
-    frame.rect_clipped(dot, 3.5, dot_color, clip);
-
-    // 第一行右侧紧凑图标按钮（悬停显示工具提示：允许 / 锁定解锁 / 发送到此 Agent）。
     let top_y = row.y + 4.0;
     let top_h = BUTTON_SMALL;
+    if let Some(kind) = entry.agent_kind {
+        let icon_size = 14.0;
+        let icon_rect = Rect::new(
+            row.x + 7.0,
+            top_y + (top_h - icon_size) / 2.0,
+            icon_size,
+            icon_size,
+        );
+        let icon_color = if entry.ended {
+            p.text_dim
+        } else if entry.is_active || row_hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        agent_icons::draw(frame, kind, icon_rect, icon_color, clip);
+
+        // 右下角 5×5 状态小点 + 底色描边，保留实时状态色辨识度。
+        let dot_bg = bg.map(|fill| over(p.frame_bg, fill)).unwrap_or(p.frame_bg);
+        let dot = Rect::new(icon_rect.right() - 3.5, icon_rect.bottom() - 3.5, 5.0, 5.0);
+        frame.rect_clipped(dot.inset(-1.0, -1.0), 3.5, dot_bg, clip);
+        frame.rect_clipped(dot, 2.5, dot_color, clip);
+    } else {
+        let dot = Rect::new(row.x + 10.5, top_y + (top_h - 7.0) / 2.0, 7.0, 7.0);
+        frame.rect_clipped(dot, 3.5, dot_color, clip);
+    }
+
+    // 第一行右侧紧凑图标按钮（悬停显示工具提示：允许 / 锁定解锁 / 发送到此 Agent）。
     let mut right_x = row.right() - 5.0;
 
     if picking_target {
@@ -368,7 +392,7 @@ fn draw_entry_row(
     }
 
     // 第一行标题：Agent / 语义标签 / 窗格名。
-    let text_x = row.x + 22.0;
+    let text_x = row.x + 26.0;
     let top_w = (right_x - text_x - 2.0).max(24.0);
     let top_row = Rect::new(text_x, top_y, top_w, top_h);
     let heading = match (&entry.agent, &entry.tag) {

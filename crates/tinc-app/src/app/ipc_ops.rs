@@ -493,6 +493,7 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
     const AGENTS: &[&str] = &[
         "claude",
         "codex",
+        "agy",
         "gemini",
         "opencode",
         "copilot",
