@@ -972,8 +972,25 @@ impl ApplicationHandler<TincEvent> for TincShell {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(slot) = self.windows.first_mut() {
-            slot.app.save_state();
+        let target = self
+            .focused_key
+            .and_then(|key| {
+                self.windows
+                    .iter()
+                    .position(|s| s.key == key && !s.app.is_quick_terminal)
+            })
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .position(|s| s.app.focused && !s.app.is_quick_terminal)
+            })
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .position(|s| !s.app.is_quick_terminal)
+            });
+        if let Some(idx) = target {
+            self.windows[idx].app.save_state();
         }
     }
 }
