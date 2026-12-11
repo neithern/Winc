@@ -950,7 +950,7 @@ pub(crate) fn is_changed(
             .is_some_and(|s| !s.trim().is_empty()),
         SettingKey::OptionAsMeta => config
             .option_as_meta
-            .is_some_and(|v| v != OptionAsMeta::Both),
+            .is_some_and(|v| v != OptionAsMeta::Left),
         SettingKey::RightClick => config
             .terminal_right_click
             .is_some_and(|v| v != TerminalRightClick::Menu),
@@ -1121,7 +1121,7 @@ pub(crate) fn apply_hit(
         Hit::DefaultShellMenu => HitEffect::OpenDefaultShellMenu,
         Hit::StartFolderMenu => HitEffect::OpenStartFolderMenu,
         Hit::OptionAsMeta(choice) => {
-            config.option_as_meta = (choice != OptionAsMeta::Both).then_some(choice);
+            config.option_as_meta = (choice != OptionAsMeta::Left).then_some(choice);
             HitEffect::ConfigChanged
         }
         Hit::RightClick(choice) => {

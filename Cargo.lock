@@ -2847,6 +2847,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "roxmltree",
+ "tempfile",
  "tinc-stub-backend",
  "tinc-stub-editor",
  "tinc-stub-syntax",

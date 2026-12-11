@@ -540,7 +540,7 @@ fn draw_setting_row(
                 row,
                 label,
                 key,
-                app.config.option_as_meta.unwrap_or(OptionAsMeta::Both),
+                app.config.option_as_meta.unwrap_or(OptionAsMeta::Left),
                 &choices,
                 Hit::OptionAsMeta,
                 clip,

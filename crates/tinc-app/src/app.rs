@@ -153,12 +153,6 @@ pub(crate) struct ImeState {
     pub(crate) field_preedit: String,
 }
 
-/// 最近按下的 Option 键侧别（用于 `option_as_meta` 的左右键区分）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OptionSide {
-    Left,
-    Right,
-}
 
 /// 待新建的终端会话请求。
 #[derive(Debug, Clone)]
@@ -447,8 +441,8 @@ pub struct TincApp {
     pub mouse: (f32, f32),
     /// 当前键盘修饰键状态。
     pub modifiers: ModifiersState,
-    /// 最近按下的 Option 键侧别（左/右）。
-    option_side: Option<OptionSide>,
+    /// 当前按住的左/右 Option 键状态（与 Winc 保持一致）。
+    option_side: (bool, bool),
     /// 本机探测到的可用 Shell 列表。
     pub(crate) shells: Vec<ShellChoice>,
     /// 当前键盘焦点。
@@ -668,7 +662,7 @@ impl TincApp {
             state_save_due: None,
             mouse: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
-            option_side: None,
+            option_side: (false, false),
             shells,
             focus: Focus::Terminal,
             blink: Blink { visible: true },
@@ -1434,15 +1428,27 @@ impl TincApp {
                             .requests
                             .iter()
                             .any(|&(_, t, k)| t == id && k == ReqKind::Copy);
-                        if !still_waiting
-                            && let Some(text) = self
+                        let mut cleared = false;
+                        if !still_waiting {
+                            if let Some(text) = self
                                 .pane_by_id(id)
                                 .and_then(|tab| self.selected_text_for(tab, true).ok().flatten())
-                            && let Some(cb) = &mut self.clipboard
-                        {
-                            let _ = cb.set_text(text);
+                                && let Some(cb) = &mut self.clipboard
+                            {
+                                let _ = cb.set_text(text);
+                            }
+                            if let Some(tab) = self.pane_by_id_mut(id)
+                                && tab.clear_after_copy
+                            {
+                                tab.clear_after_copy = false;
+                                tab.selection = None;
+                                cleared = true;
+                            }
+                            if cleared && self.rect_select == Some(id) {
+                                self.rect_select = None;
+                            }
                         }
-                        false
+                        cleared
                     }
                     Some(ReqKind::CopyBlockOutput(block_id)) => {
                         if let Some(tab) = self.pane_by_id_mut(id) {
@@ -1490,8 +1496,11 @@ impl TincApp {
                     }
                     redraw_tab
                 }
+                // 仅允许当前可见窗格通过 OSC 52 写入系统剪贴板，避免后台标签静默覆盖剪贴板（对齐 Winc）。
                 Event::Clipboard(text) => {
-                    if let Some(cb) = &mut self.clipboard {
+                    if self.is_pane_viewed(id)
+                        && let Some(cb) = &mut self.clipboard
+                    {
                         let _ = cb.set_text(text);
                     }
                     false
@@ -4258,6 +4267,29 @@ fn local_env(config: &Config, window_key: u32, pane_id: u16) -> Vec<(Vec<u8>, Ve
     env.push((b"TINC_PANE".to_vec(), pane_id.to_string().into_bytes()));
     if let Some(sock) = crate::ipc::current_socket_path() {
         env.push((b"TINC_SOCKET".to_vec(), os_bytes(sock.as_os_str())));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // 剔除 macOS 独有的 `LC_CTYPE=UTF-8`（以及空的区域变量）：macOS `ssh` 默认
+        // `SendEnv LANG LC_*` 会将其透传至远端 Linux，导致远端 `setlocale` 失败并退回
+        // `C` locale，引起 SSH 终端输入 CJK 后光标移动/退格错位。
+        env.retain(|(k, v)| {
+            !(k.as_slice() == b"LC_CTYPE" && v.as_slice() == b"UTF-8")
+                && !(matches!(k.as_slice(), b"LANG" | b"LC_ALL" | b"LC_CTYPE") && v.is_empty())
+        });
+        // 从图形界面启动（或清除 `LC_CTYPE=UTF-8`）后若无有效区域设置，补跨平台通用的
+        // UTF-8 `LANG`，防止 `winc-pty` 辅助进程兜底再次注入 macOS 专用的 `LC_CTYPE=UTF-8`。
+        if !env
+            .iter()
+            .any(|(k, _)| matches!(k.as_slice(), b"LANG" | b"LC_ALL" | b"LC_CTYPE"))
+        {
+            let locale: &[u8] = if std::path::Path::new("/usr/share/locale/C.UTF-8").is_dir() {
+                b"C.UTF-8"
+            } else {
+                b"en_US.UTF-8"
+            };
+            env.push((b"LANG".to_vec(), locale.to_vec()));
+        }
     }
     env
 }

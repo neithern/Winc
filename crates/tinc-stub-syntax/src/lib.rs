@@ -64,15 +64,52 @@ static PLAIN: Language = Language {
     id: "plain",
     extensions: &[],
 };
+static PYTHON: Language = Language {
+    id: "python",
+    extensions: &["py"],
+};
+static ZIG: Language = Language {
+    id: "zig",
+    extensions: &["zig"],
+};
+static TERRAFORM: Language = Language {
+    id: "terraform",
+    extensions: &["tf"],
+};
+static PHP: Language = Language {
+    id: "php",
+    extensions: &["php"],
+};
+static TSV: Language = Language {
+    id: "tsv",
+    extensions: &["tsv"],
+};
+static MARKDOWN: Language = Language {
+    id: "markdown",
+    extensions: &["md"],
+};
 
 impl Language {
     /// 按给定文件名主干拼出代表文件名。
-    pub fn file_name(&self, _stem: &str) -> Option<String> {
-        None
+    pub fn file_name(&self, stem: &str) -> Option<String> {
+        let ext = self.extensions.first()?;
+        Some(format!("{stem}.{ext}"))
     }
 }
 
-/// 按文件名识别语言；纯终端模式下统一返回纯文本。
-pub fn detect(_name: &str) -> &'static Language {
-    &PLAIN
+/// 按文件名识别语言；纯终端模式下仅保留少量别名后缀映射以兼容主题图标回退逻辑。
+pub fn detect(name: &str) -> &'static Language {
+    let ext = name
+        .rsplit_once('.')
+        .map_or("", |(_, e)| e)
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "bzl" | "star" | "pyi" => &PYTHON,
+        "zon" => &ZIG,
+        "tftest" | "tfvars" => &TERRAFORM,
+        "php5" | "phtml" => &PHP,
+        "tab" => &TSV,
+        "mkd" | "mkdn" => &MARKDOWN,
+        _ => &PLAIN,
+    }
 }

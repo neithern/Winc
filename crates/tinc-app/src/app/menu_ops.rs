@@ -78,7 +78,7 @@ impl TincApp {
                         let _ = cb.set_text(self.agent_panel.reply.selected_text().to_owned());
                     }
                 }
-                Focus::Terminal => self.copy_selection(),
+                Focus::Terminal => self.copy_selection(false),
             },
             MenuCommand::Paste => match self.focus {
                 Focus::SettingsSearch => {
