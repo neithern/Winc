@@ -45,6 +45,7 @@ impl TincApp {
             MenuCommand::SplitRight => self.split_active_tab(),
             MenuCommand::SplitDown => self.split_active_tab_down(),
             MenuCommand::ToggleZoomPane => self.toggle_zoom_pane(),
+            MenuCommand::ToggleBroadcastInput => self.toggle_broadcast_input(),
             MenuCommand::ClosePane => self.close_active_pane(),
             MenuCommand::CloseWindow => self.request_close_window(),
             MenuCommand::Copy => match self.focus {
@@ -122,6 +123,7 @@ impl TincApp {
                     }
                 }
                 Focus::Terminal => {
+                    self.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.select_all();
                         self.request_redraw();
@@ -456,7 +458,7 @@ impl TincApp {
         let has_selection = self
             .tabs
             .get(self.active)
-            .is_some_and(|t| t.selection.is_some());
+            .is_some_and(|t| self.has_selection_for(t));
         let block_info = self.point_at(x, y).and_then(|pt| {
             let tab = self.tabs.get(self.active)?;
             let idx = tab.block_at(pt.line)?;
@@ -502,6 +504,7 @@ impl TincApp {
         }
         let pane_count = self.tabs.get(self.active).map_or(0, |t| t.pane_count());
         let zoomed = self.active_tab_zoomed().is_some();
+        let broadcasting = self.active_tab_broadcast().is_some();
         items.push(None);
         items.push(Some(ContextItem {
             title: Cow::Borrowed("向右拆分"),
@@ -517,6 +520,15 @@ impl TincApp {
             items.push(Some(ContextItem {
                 title: Cow::Borrowed(if zoomed { "还原窗格" } else { "放大窗格" }),
                 command: MenuCommand::ToggleZoomPane,
+                enabled: true,
+            }));
+            items.push(Some(ContextItem {
+                title: Cow::Borrowed(if broadcasting {
+                    "停止广播输入"
+                } else {
+                    "广播输入到所有窗格"
+                }),
+                command: MenuCommand::ToggleBroadcastInput,
                 enabled: true,
             }));
         }

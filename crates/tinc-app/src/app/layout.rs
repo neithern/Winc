@@ -62,6 +62,8 @@ pub(crate) struct TabLayout {
     pub root: SplitNode,
     /// 当前临时最大化的窗格 ID；`None` 表示显示完整分屏布局。
     pub zoomed: Option<u16>,
+    /// 是否将键盘、输入法与粘贴输入同时广播到本标签所有窗格。
+    pub broadcast: bool,
 }
 
 /// 用于 `state.json` 持久化的分屏布局树（叶子保存 `panes` 数组下标）。
@@ -267,6 +269,7 @@ impl TabLayout {
         Self {
             root: SplitNode::Pane(id),
             zoomed: None,
+            broadcast: false,
         }
     }
 
@@ -289,6 +292,7 @@ impl TabLayout {
         Self {
             root: build(panes),
             zoomed: None,
+            broadcast: false,
         }
     }
 
@@ -311,6 +315,9 @@ impl TabLayout {
         let _ = self.root.remove_pane(target_id);
         if self.zoomed == Some(target_id) || matches!(self.root, SplitNode::Pane(_)) {
             self.zoomed = None;
+        }
+        if matches!(self.root, SplitNode::Pane(_)) {
+            self.broadcast = false;
         }
     }
 
