@@ -19,6 +19,8 @@ pub enum MenuCommand {
     SplitDown,
     /// 临时放大或还原当前分屏窗格（`⇧⌘↩`）。
     ToggleZoomPane,
+    /// 开关当前标签的广播输入（`⌥⌘I`）。
+    ToggleBroadcastInput,
     /// 关闭当前窗格或标签（`⌘W`）。
     ClosePane,
     /// 关闭当前窗口（`⇧⌘W`）。
@@ -139,6 +141,7 @@ impl MenuCommand {
             Self::SplitRight => 6,
             Self::SplitDown => 33,
             Self::ToggleZoomPane => 34,
+            Self::ToggleBroadcastInput => 39,
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
@@ -277,6 +280,7 @@ impl MenuCommand {
             36 => Self::FocusPaneRight,
             37 => Self::FocusPaneUp,
             38 => Self::FocusPaneDown,
+            39 => Self::ToggleBroadcastInput,
             _ => return None,
         })
     }
