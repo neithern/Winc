@@ -15,6 +15,10 @@ pub enum MenuCommand {
     NewWindow,
     /// 向右拆分当前终端（`⌘D`）。
     SplitRight,
+    /// 向下拆分当前终端（`⇧⌘D`）。
+    SplitDown,
+    /// 临时放大或还原当前分屏窗格（`⇧⌘↩`）。
+    ToggleZoomPane,
     /// 关闭当前窗格或标签（`⌘W`）。
     ClosePane,
     /// 关闭当前窗口（`⇧⌘W`）。
@@ -43,6 +47,14 @@ pub enum MenuCommand {
     PrevPane,
     /// 切换到下一个拆分窗格（`⌘]`）。
     NextPane,
+    /// 切换到左侧拆分窗格（`⌥⌘←`）。
+    FocusPaneLeft,
+    /// 切换到右侧拆分窗格（`⌥⌘→`）。
+    FocusPaneRight,
+    /// 切换到上方拆分窗格（`⌥⌘↑`）。
+    FocusPaneUp,
+    /// 切换到下方拆分窗格（`⌥⌘↓`）。
+    FocusPaneDown,
     /// 跳转到上一个命令块（`⌘↑`）。
     PrevBlock,
     /// 跳转到下一个命令块（`⌘↓`）。
@@ -125,6 +137,8 @@ impl MenuCommand {
             Self::NewTab => 4,
             Self::NewWindow => 5,
             Self::SplitRight => 6,
+            Self::SplitDown => 33,
+            Self::ToggleZoomPane => 34,
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
@@ -139,6 +153,10 @@ impl MenuCommand {
             Self::NextTab => 18,
             Self::PrevPane => 19,
             Self::NextPane => 20,
+            Self::FocusPaneLeft => 35,
+            Self::FocusPaneRight => 36,
+            Self::FocusPaneUp => 37,
+            Self::FocusPaneDown => 38,
             Self::PrevBlock => 21,
             Self::NextBlock => 22,
             Self::FoldOutput => 23,
@@ -253,6 +271,12 @@ impl MenuCommand {
             30 => Self::StartFolderChoose,
             31 => Self::AttachHcMenu,
             32 => Self::RemoteHcMachinesMenu,
+            33 => Self::SplitDown,
+            34 => Self::ToggleZoomPane,
+            35 => Self::FocusPaneLeft,
+            36 => Self::FocusPaneRight,
+            37 => Self::FocusPaneUp,
+            38 => Self::FocusPaneDown,
             _ => return None,
         })
     }

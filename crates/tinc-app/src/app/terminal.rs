@@ -33,8 +33,8 @@ pub(crate) mod run {
 }
 
 pub(crate) use tab::{
-    Point, SETTLE, Selection, TabEnd, TabMark, TermSplit, TermTab, Unit, ViewRow, col_at,
-    logical_text,
+    Point, SETTLE, Selection, TabEnd, TabMark, TermSplit, TermTab, Unit, ViewRow, cells_text,
+    col_at, logical_text,
 };
 
 /// 标签最窄宽度（逻辑像素，对齐 `winc-app/src/app/terminal/strip.rs`）。

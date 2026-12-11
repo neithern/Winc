@@ -5,7 +5,7 @@ use super::*;
 impl TincApp {
     /// 处理从 Finder 拖入的文件或目录路径：Shell 转义并追加空格后粘贴到当前终端。
     pub fn on_dropped_file(&mut self, path: &Path) {
-        if self.settings.open {
+        if self.settings.open || self.tabs.get(self.active).is_none() {
             return;
         }
         let Some(modes) = self.tabs.get(self.active).map(|t| t.modes) else {
@@ -377,6 +377,26 @@ impl TincApp {
 
         if cmd {
             match &event.logical_key {
+                Key::Named(NamedKey::ArrowLeft) if m.alt_key() => {
+                    self.focus_pane_dir(PaneDir::Left);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowRight) if m.alt_key() => {
+                    self.focus_pane_dir(PaneDir::Right);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowUp) if m.alt_key() => {
+                    self.focus_pane_dir(PaneDir::Up);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowDown) if m.alt_key() => {
+                    self.focus_pane_dir(PaneDir::Down);
+                    return;
+                }
+                Key::Named(NamedKey::Enter) if m.shift_key() => {
+                    self.toggle_zoom_pane();
+                    return;
+                }
                 Key::Named(NamedKey::ArrowUp) => {
                     self.jump_block(true);
                     return;
@@ -402,6 +422,10 @@ impl TincApp {
                             }
                             'w' => {
                                 self.close_active_pane();
+                                return;
+                            }
+                            'd' if m.shift_key() => {
+                                self.split_active_tab_down();
                                 return;
                             }
                             'd' => {
