@@ -35,6 +35,7 @@ pub(crate) struct AgentPanelEntry {
     pub pane_id: u16,
     pub tab_idx: usize,
     pub is_active: bool,
+    pub agent_kind: Option<crate::agent_setup::AgentKind>,
     pub agent: Option<String>,
     pub tag: Option<String>,
     pub label: String,
@@ -125,11 +126,14 @@ impl TincApp {
                 let is_active = tab_idx == self.active && pane.id == active_pane_id;
                 let eff = effective_status(pane);
                 let status = eff.as_ref().map(|(s, _)| s);
-                let agent = status
+                let raw_agent = status
                     .and_then(|s| s.app.as_deref())
                     .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| ipc_ops::detect_agent_name(pane).map(str::to_owned));
+                    .or_else(|| ipc_ops::detect_agent_name(pane));
+                let agent_kind = raw_agent.and_then(crate::agent_setup::AgentKind::from_name);
+                let agent = agent_kind
+                    .map(|k| k.display_name().to_owned())
+                    .or_else(|| raw_agent.map(str::to_owned));
                 let state = status.map(|s| s.state);
                 let kind = status.and_then(|s| s.kind);
                 let progress = status.and_then(|s| s.progress);
@@ -158,6 +162,7 @@ impl TincApp {
                     pane_id: pane.id,
                     tab_idx,
                     is_active,
+                    agent_kind,
                     agent,
                     tag: self.pane_tags.get(&pane.id).cloned(),
                     label: pane.label().to_owned(),
@@ -340,13 +345,17 @@ impl TincApp {
                 if pane.id == exclude_pane || pane.ended.is_some() {
                     continue;
                 }
-                let agent = pane
+                let raw_agent = pane
                     .status
                     .as_ref()
                     .and_then(|s| s.app.as_deref())
                     .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-                    .or_else(|| ipc_ops::detect_agent_name(pane).map(str::to_owned));
+                    .or_else(|| ipc_ops::detect_agent_name(pane));
+                let agent = raw_agent.map(|name| {
+                    crate::agent_setup::AgentKind::from_name(name)
+                        .map(|k| k.display_name().to_owned())
+                        .unwrap_or_else(|| name.to_owned())
+                });
                 if let Some(agent) = agent {
                     let tag = self
                         .pane_tags

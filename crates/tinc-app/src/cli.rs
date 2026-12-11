@@ -69,10 +69,10 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc mcp [--print-config]           启动内置 stdio MCP Server，或打印客户端配置片段
   tinc preview <file...>              使用系统默认看图软件打开本地图片（支持 - 从 stdin 读取）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
-  tinc hooks [--install-claude | --install-codex | --install-gemini | --install-all | --print-claude | --print-codex | --print-gemini]
+  tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy]
                                       生成或安装多 Agent Hooks/Notify → OSC 7501 桥接脚本
   tinc skill [--install-<agent> | --install-all]
-                                      输出或安装 Agent Skill 文档（支持 claude/codex/gemini/opencode/copilot/cursor/qwen/kimi/aider/goose/amp/crush/droid/cline/kiro/openhands/dsh/pi/pig）
+                                      输出或安装 Agent Skill 文档（支持 claude/codex/agy/opencode/copilot/cursor/qwen/kimi/aider/goose/amp/crush/droid/cline/kiro/openhands/dsh/pi/pig）
 
 环境变量（在 Tinc 终端内自动注入）:
   TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE";
@@ -842,7 +842,9 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
         match arg.as_str() {
             "--install-claude" => install_targets.push(AgentKind::Claude),
             "--install-codex" => install_targets.push(AgentKind::Codex),
-            "--install-gemini" | "--install-antigravity" => install_targets.push(AgentKind::Gemini),
+            "--install-agy" | "--install-antigravity" | "--install-gemini" => {
+                install_targets.push(AgentKind::Agy)
+            }
             "--install-all" => {
                 for k in AgentKind::ALL {
                     if k.supports_hooks() && !install_targets.contains(&k) {
@@ -852,10 +854,12 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
             }
             "--print-claude" => print_targets.push(AgentKind::Claude),
             "--print-codex" => print_targets.push(AgentKind::Codex),
-            "--print-gemini" | "--print-antigravity" => print_targets.push(AgentKind::Gemini),
+            "--print-agy" | "--print-antigravity" | "--print-gemini" => {
+                print_targets.push(AgentKind::Agy)
+            }
             other => {
                 eprintln!(
-                    "tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-gemini | --install-all | --print-claude | --print-codex | --print-gemini）"
+                    "tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy）"
                 );
                 return ExitCode::FAILURE;
             }

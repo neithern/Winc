@@ -26,6 +26,7 @@ pub(in crate::view) mod fields;
 
 pub(in crate::view) use fields::draw_bar_field;
 
+pub(in crate::view) mod agent_icons;
 pub(in crate::view) mod agent_panel;
 pub(in crate::view) mod confirm;
 pub(in crate::view) mod settings;
