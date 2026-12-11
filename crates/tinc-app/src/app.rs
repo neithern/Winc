@@ -1713,6 +1713,14 @@ impl TincApp {
         self.request_redraw();
     }
 
+    /// 返回当前活动标签（当前焦点窗格）的工作目录；无活动标签或未上报时返回空（由启动逻辑回退默认目录）。
+    pub(crate) fn active_cwd(&self) -> Vec<u8> {
+        self.tabs
+            .get(self.active)
+            .map(|t| t.cwd.clone())
+            .unwrap_or_default()
+    }
+
     /// 新建一个终端标签。
     pub fn new_tab(&mut self, cwd: Vec<u8>) {
         self.new_tab_with_shell(cwd, None);
