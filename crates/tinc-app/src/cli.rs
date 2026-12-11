@@ -842,7 +842,7 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
         match arg.as_str() {
             "--install-claude" => install_targets.push(AgentKind::Claude),
             "--install-codex" => install_targets.push(AgentKind::Codex),
-            "--install-gemini" => install_targets.push(AgentKind::Gemini),
+            "--install-gemini" | "--install-antigravity" => install_targets.push(AgentKind::Gemini),
             "--install-all" => {
                 for k in AgentKind::ALL {
                     if k.supports_hooks() && !install_targets.contains(&k) {
@@ -852,7 +852,7 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
             }
             "--print-claude" => print_targets.push(AgentKind::Claude),
             "--print-codex" => print_targets.push(AgentKind::Codex),
-            "--print-gemini" => print_targets.push(AgentKind::Gemini),
+            "--print-gemini" | "--print-antigravity" => print_targets.push(AgentKind::Gemini),
             other => {
                 eprintln!(
                     "tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-gemini | --install-all | --print-claude | --print-codex | --print-gemini）"

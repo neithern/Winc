@@ -3,7 +3,7 @@
 //! 通过 `#[path]` 直接复用 `crates/winc-app` 中的主题、图标、输入框、文字整形与终端核心模块，
 //! 搭配独立的轻量主窗口与事件循环，不引入编辑器、LSP、Git、预览和远端通道依赖。
 
-/// 多 AI Agent（Claude / Codex / Gemini / OpenCode）Hooks、Skill 与 MCP 探测安装。
+/// 多 AI Agent（Claude / Codex / Antigravity / OpenCode）Hooks、Skill 与 MCP 探测安装。
 pub mod agent_setup;
 /// 终端与界面状态。
 pub mod app;
