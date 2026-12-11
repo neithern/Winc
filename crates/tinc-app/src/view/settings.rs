@@ -1763,7 +1763,8 @@ fn draw_about_page(
     feat_group.bottom()
 }
 
-/// 按 Tinc 自身图标 `assets/icon.svg` 的几何与渐变绘制，支持与 Winc 相同的三层逐层出现动效。
+/// 按 Tinc 自身图标 `assets/icon.svg`（方案 D：斜放折叠 T + 光标横条 + 圆点）绘制，
+/// 支持由「Ti」动态变形为最终主图标的动效。
 fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, build: Option<f32>) {
     use std::sync::{Mutex, OnceLock};
 
@@ -1786,8 +1787,11 @@ fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, build: Option<f
 
 /// 按 `crates/tinc-app/assets/icon.svg`（1024×1024）光栅化为直通 RGBA8。
 ///
-/// `build` 为 `Some(t)` 时按 Winc `app/setup.rs::posed` 相同节奏逐层出现：
-/// 底板淡入并从 0.82 回弹缩放到 1.0 → 提示符与光标横条从左到右裁剪显露 → 右上角圆点自上方落下并回弹。
+/// `build` 为 `Some(t)` 时播放「Ti → 主图标」变形动效：
+/// 1. 底板淡入回弹缩放并显露直立的「Ti」（白色折叠 `T` + 青绿竖向 `i` 与圆点）；
+/// 2. 短暂停顿让「Ti」清晰可见；
+/// 3. 白色 `T` 顺时针旋转 45° 落入斜放提示符位，青绿 `i` 竖杠顺时针放倒 90° 变为光标横条 `_`，
+///    圆点轻盈上移至右上角定格。
 fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
     fn lerp(a: f32, b: f32, t: f32) -> f32 {
         a + (b - a) * t
@@ -1795,14 +1799,19 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
     fn span(t: f32, start: f32, end: f32) -> f32 {
         ((t - start) / (end - start)).clamp(0.0, 1.0)
     }
-    fn ease_stage(t: f32, start: f32, end: f32) -> f32 {
+    fn ease_out_cubic(t: f32, start: f32, end: f32) -> f32 {
         let x = span(t, start, end);
         1.0 - (1.0 - x).powi(3)
     }
-    fn overshoot(x: f32) -> f32 {
-        const BACK: f32 = 1.701_58;
+    fn overshoot(x: f32, back: f32) -> f32 {
         let x = x.clamp(0.0, 1.0) - 1.0;
-        1.0 + (BACK + 1.0) * x * x * x + BACK * x * x
+        1.0 + (back + 1.0) * x * x * x + back * x * x
+    }
+    fn ease_in_out_back(t: f32, start: f32, end: f32) -> f32 {
+        let x = span(t, start, end);
+        // 前半段柔和加速、后半段带轻微弹性落位（back = 1.15 避免过度回弹）
+        let smooth = x * x * (3.0 - 2.0 * x);
+        lerp(smooth, overshoot(x, 1.15), x)
     }
     fn hex(rgb: u32) -> [f32; 3] {
         [
@@ -1838,12 +1847,6 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
         let qy = (py - cy).abs() - (h * 0.5 - r);
         qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
     }
-    fn sd_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-        let (pax, pay) = (px - ax, py - ay);
-        let (bax, bay) = (bx - ax, by - ay);
-        let h = ((pax * bax + pay * bay) / (bax * bax + bay * bay)).clamp(0.0, 1.0);
-        (pax - bax * h).hypot(pay - bay * h)
-    }
     fn over_rgb(dst: [f32; 3], src: [f32; 3], alpha: f32) -> [f32; 3] {
         [
             src[0] * alpha + dst[0] * (1.0 - alpha),
@@ -1868,24 +1871,52 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
         (0.72, 0x0C121D),
         (1.0, 0x070B12),
     ];
-    const TOP_STOPS: [(f32, u32); 3] = [(0.0, 0xFFFFFF), (0.55, 0xF1F5F9), (1.0, 0xCBD5E1)];
-    const BOT_STOPS: [(f32, u32); 3] = [(0.0, 0xCBD5E1), (0.45, 0xE2E8F0), (1.0, 0xFFFFFF)];
+    const T_TOP_STOPS: [(f32, u32); 3] = [(0.0, 0xFFFFFF), (0.58, 0xF1F5F9), (1.0, 0xCBD5E1)];
+    const T_STEM_STOPS: [(f32, u32); 3] = [(0.0, 0xB8C5D6), (0.32, 0xE2E8F0), (1.0, 0xFFFFFF)];
     const BAR_STOPS: [(f32, u32); 3] = [(0.0, 0x5EEAD4), (0.5, 0x2DD4BF), (1.0, 0x0D9488)];
     const DOT_STOPS: [(f32, u32); 3] = [(0.0, 0x5EEAD4), (0.5, 0x2DD4BF), (1.0, 0x14B8A6)];
     let teal = hex(0x14B8A6);
 
-    let (tile_opacity, tile_scale, reveal_right, dot_opacity, dot_rise) = match build {
+    let (tile_opacity, tile_scale, fg_opacity, fg_scale, morph) = match build {
         Some(t) => {
-            let tile_op = ease_stage(t, 0.0, 0.26);
-            let tile_sc = 0.82 + 0.18 * overshoot(span(t, 0.0, 0.42));
-            let reveal = 150.0 + (860.0 - 150.0) * ease_stage(t, 0.28, 0.82);
-            let dot_op = ease_stage(t, 0.70, 0.84);
-            let dot_dy = 120.0 * (1.0 - overshoot(span(t, 0.70, 1.0)));
-            (tile_op, tile_sc, reveal, dot_op, dot_dy)
+            let tile_op = ease_out_cubic(t, 0.0, 0.22);
+            let tile_sc = 0.84 + 0.16 * overshoot(span(t, 0.0, 0.34), 1.45);
+            let fg_op = ease_out_cubic(t, 0.08, 0.26);
+            let fg_sc = 0.90 + 0.10 * overshoot(span(t, 0.08, 0.34), 1.2);
+            let m = ease_in_out_back(t, 0.38, 1.0);
+            (tile_op, tile_sc, fg_op, fg_sc, m)
         }
-        None => (1.0, 1.0, 1024.0, 1.0, 0.0),
+        None => (1.0, 1.0, 1.0, 1.0, 1.0),
     };
-    let inv_scale = if tile_scale.abs() > 1e-4 { 1.0 / tile_scale } else { 1.0 };
+    let inv_tile_scale = if tile_scale.abs() > 1e-4 { 1.0 / tile_scale } else { 1.0 };
+    let inv_fg_scale = if fg_scale.abs() > 1e-4 { 1.0 / fg_scale } else { 1.0 };
+
+    // 1. 白色折叠 T：由直立「T」（0°）顺时针旋转 45° 落入方案 D 斜放位（顶横向左上偏置，更接近 `>` 轮廓）。
+    let t_cx = lerp(412.0, 446.0, morph);
+    let t_cy = lerp(348.0, 500.0, morph);
+    let t_angle = lerp(0.0, std::f32::consts::FRAC_PI_4, morph);
+    let (t_sin, t_cos) = t_angle.sin_cos();
+    let t_bar_left = lerp(-198.0, -258.0, morph);
+    let t_bar_w = lerp(396.0, 380.0, morph);
+    let t_bar_right = t_bar_left + t_bar_w;
+    let t_thick = 108.0_f32;
+    let t_r = 54.0_f32;
+    let t_stem_h = lerp(448.0, 328.0, morph);
+
+    // 2. 青绿「i」竖杠：由竖直（-90°）顺时针放倒 90° 变为底部水平光标横条 `_`（0°）。
+    let bar_cx = lerp(734.0, 654.0, morph);
+    let bar_cy = lerp(604.0, 666.0, morph);
+    let bar_angle = lerp(-std::f32::consts::FRAC_PI_2, 0.0, morph);
+    let (bar_sin, bar_cos) = bar_angle.sin_cos();
+    let bar_len = lerp(280.0, 236.0, morph);
+    let bar_thick = lerp(108.0, 84.0, morph);
+    let bar_half_len = bar_len * 0.5;
+    let bar_half_thick = bar_thick * 0.5;
+
+    // 3. 青绿「i」圆点：从「i」上方轻盈飘移至右上角。
+    let dot_cx = lerp(734.0, 774.0, morph);
+    let dot_cy = lerp(348.0, 296.0, morph);
+    let dot_r = lerp(54.0, 50.0, morph);
 
     let n = size as usize;
     let mut out = vec![0u8; n * n * 4];
@@ -1906,10 +1937,10 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
                     let x = (px as f32 + ox) * step;
                     let mut px_col = [0.0_f32; 4];
 
-                    // 1. 深石板黑底板 + 青绿径向光晕（围绕中心回弹缩放并淡入）。
+                    // 底板 + 青绿径向光晕
                     if tile_opacity > 0.0 {
-                        let tx = 512.0 + (x - 512.0) * inv_scale;
-                        let ty = 512.0 + (y - 512.0) * inv_scale;
+                        let tx = 512.0 + (x - 512.0) * inv_tile_scale;
+                        let ty = 512.0 + (y - 512.0) * inv_tile_scale;
                         if sd_round_rect(tx, ty, 52.0, 52.0, 920.0, 918.0, 222.0) <= 0.0 {
                             let mut col = stops(lin_t(tx, ty, 190.0, 52.0, 805.0, 970.0), &BG_STOPS);
                             let gr = ((tx - 560.0) / 600.0).hypot((ty - 460.0) / 520.0);
@@ -1920,31 +1951,76 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
                         }
                     }
 
-                    // 2. 白色折叠提示符 `>` 与青绿光标横条（从左向右裁剪显露）。
-                    if x <= reveal_right {
-                        let d_top = sd_segment(x, y, 302.0, 356.0, 460.0, 512.0) - 56.57;
-                        let d_bot = sd_segment(x, y, 302.0, 668.0, 460.0, 512.0) - 56.57;
-                        if d_top.min(d_bot) <= 0.0 {
-                            let side = (x - 378.0) * 228.0 + (y - 512.0) * 148.0;
-                            let col = if y >= 512.0 && side >= 0.0 {
-                                stops(lin_t(x, y, 280.0, 500.0, 495.0, 710.0), &BOT_STOPS)
-                            } else {
-                                stops(lin_t(x, y, 270.0, 300.0, 510.0, 540.0), &TOP_STOPS)
-                            };
-                            over_premul(&mut px_col, col, 1.0);
-                        }
-                        if sd_round_rect(x, y, 520.0, 618.0, 246.0, 86.0, 43.0) <= 0.0 {
-                            let col = stops(lin_t(x, y, 520.0, 610.0, 770.0, 690.0), &BAR_STOPS);
-                            over_premul(&mut px_col, col, 1.0);
-                        }
-                    }
+                    // 前景元素（「Ti」→ 方案 D 变形）
+                    if fg_opacity > 0.0 {
+                        let fx = 512.0 + (x - 512.0) * inv_fg_scale;
+                        let fy = 512.0 + (y - 512.0) * inv_fg_scale;
 
-                    // 3. 右上角青绿圆点（自上方落下并回弹）。
-                    if dot_opacity > 0.0 {
-                        let dy = y + dot_rise;
-                        if (x - 774.0).hypot(dy - 296.0) <= 50.0 {
-                            let col = stops(lin_t(x, dy, 740.0, 240.0, 810.0, 336.0), &DOT_STOPS);
-                            over_premul(&mut px_col, col, dot_opacity);
+                        // 白色折叠 T（先画下层竖杠，再画上层顶横以呈现折叠层次）
+                        let tdx = fx - t_cx;
+                        let tdy = fy - t_cy;
+                        let tlx = tdx * t_cos + tdy * t_sin;
+                        let tly = -tdx * t_sin + tdy * t_cos;
+                        let in_t_top =
+                            sd_round_rect(tlx, tly, t_bar_left, -t_r, t_bar_w, t_thick, t_r) <= 0.0;
+                        if in_t_top {
+                            let col = stops(
+                                lin_t(tlx, tly, t_bar_left, -t_r, t_bar_right, t_r),
+                                &T_TOP_STOPS,
+                            );
+                            over_premul(&mut px_col, col, fg_opacity);
+                        } else if sd_round_rect(tlx, tly, -t_r, -t_r, t_thick, t_stem_h, t_r) <= 0.0
+                        {
+                            let col = stops(
+                                lin_t(tlx, tly, 0.0, 44.0, 0.0, t_stem_h - t_r),
+                                &T_STEM_STOPS,
+                            );
+                            over_premul(&mut px_col, col, fg_opacity);
+                        }
+
+                        // 青绿 `i` 竖杠 / 终端光标横条 `_`
+                        let bdx = fx - bar_cx;
+                        let bdy = fy - bar_cy;
+                        let blx = bdx * bar_cos + bdy * bar_sin;
+                        let bly = -bdx * bar_sin + bdy * bar_cos;
+                        if sd_round_rect(
+                            blx,
+                            bly,
+                            -bar_half_len,
+                            -bar_half_thick,
+                            bar_len,
+                            bar_thick,
+                            bar_half_thick,
+                        ) <= 0.0
+                        {
+                            let col = stops(
+                                lin_t(
+                                    blx,
+                                    bly,
+                                    -bar_half_len,
+                                    -bar_half_thick,
+                                    bar_half_len,
+                                    bar_half_thick,
+                                ),
+                                &BAR_STOPS,
+                            );
+                            over_premul(&mut px_col, col, fg_opacity);
+                        }
+
+                        // 青绿圆点
+                        if (fx - dot_cx).hypot(fy - dot_cy) <= dot_r {
+                            let col = stops(
+                                lin_t(
+                                    fx,
+                                    fy,
+                                    dot_cx - dot_r * 0.7,
+                                    dot_cy - dot_r * 1.1,
+                                    dot_cx + dot_r * 0.7,
+                                    dot_cy + dot_r * 0.8,
+                                ),
+                                &DOT_STOPS,
+                            );
+                            over_premul(&mut px_col, col, fg_opacity);
                         }
                     }
 
