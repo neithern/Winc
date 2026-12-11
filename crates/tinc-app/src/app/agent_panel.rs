@@ -1,29 +1,35 @@
-//! Agent 状态总览面板（Inbox / Switcher）、选区/失败命令一键发给 Agent 与快捷回复逻辑。
+//! Agent 状态总览左侧边栏（参考 Winc 左侧边栏交互）：
+//! 支持折叠/展开、平滑滑动、拖拽调宽、按紧急度排序、一键批准与防外部写入锁定。
 
 use super::*;
 
-/// Agent 状态总览面板内的可点击命中项。
+/// 左侧 Agent 总览边栏默认宽度（逻辑像素）。
+pub(crate) const DEFAULT_SIDEBAR_WIDTH: f32 = 260.0;
+/// 左侧 Agent 总览边栏展开/收起滑动动画时长。
+pub(crate) const SIDEBAR_ANIM: Duration = Duration::from_millis(160);
+
+/// Agent 状态总览边栏内的可点击命中项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentPanelHit {
-    /// 关闭面板按钮或遮罩。
+    /// 右边缘分隔线拖拽热区（调整宽度 / 双击重置）。
+    Resize,
+    /// 切换「仅 Agent / 全部」筛选按钮。
+    FilterAgents,
+    /// 关闭边栏按钮（选目标模式下取消发送）。
     Close,
-    /// 面板卡片本体（阻止点击穿透关闭）。
-    Card,
-    /// 选中或激活指定窗格行。
+    /// 选中并聚焦指定窗格行（选目标模式下直接发送载荷）。
     Row(u16),
-    /// 跳转到指定窗格并聚焦。
-    Jump(u16),
+    /// 选目标模式下行右侧发送图标按钮。
+    SendTarget(u16),
     /// 快捷发送 `y` 回车以批准 `blocked` 窗格。
     Approve(u16),
     /// 切换指定窗格的防外部写入锁。
     ToggleLock(u16),
-    /// 底部快捷回复输入框。
-    ReplyField,
-    /// 底部快捷回复发送按钮。
-    SendReply,
+    /// 边栏空白主体（阻止点击穿透到终端）。
+    Sidebar,
 }
 
-/// 总览面板中展示的单条窗格快照。
+/// 总览边栏中展示的单条窗格快照。
 #[derive(Debug, Clone)]
 pub(crate) struct AgentPanelEntry {
     pub pane_id: u16,
@@ -42,19 +48,24 @@ pub(crate) struct AgentPanelEntry {
     pub priority: u8,
 }
 
-/// Agent 状态总览面板状态。
-#[derive(Default)]
+/// Agent 状态总览左侧边栏状态。
 pub(crate) struct AgentPanelUi {
-    /// 面板是否打开。
+    /// 边栏是否展开。
     pub open: bool,
-    /// 当前键盘/鼠标选中的列表下标。
+    /// 边栏宽度（逻辑像素）。
+    pub width: f32,
+    /// 是否仅显示检测到 Agent 的窗格。
+    pub agents_only: bool,
+    /// 是否因「发送给 Agent」多目标选择而临时自动展开（发送或取消后自动收起）。
+    pub auto_opened_for_pick: bool,
+    /// 展开/收起滑动动画 `(起始比例, 开始时刻)`。
+    pub motion: Option<(f32, Instant)>,
+    /// 当前键盘/鼠标选中的列表下标（选目标模式下用于键盘导航）。
     pub selected: usize,
     /// 列表纵向滚动偏移（逻辑像素）。
     pub scroll: f32,
     /// 最大滚动距离（绘制时更新）。
     pub max_scroll: f32,
-    /// 底部快捷回复输入框。
-    pub reply: TextField,
     /// 若由「发送给 Agent」在多 Agent 场景下打开，则暂存待注入文本。
     pub pending_payload: Option<String>,
     /// 当前鼠标悬停命中项。
@@ -63,13 +74,39 @@ pub(crate) struct AgentPanelUi {
     pub hits: Vec<(Rect, AgentPanelHit)>,
 }
 
+impl Default for AgentPanelUi {
+    fn default() -> Self {
+        Self {
+            open: false,
+            width: DEFAULT_SIDEBAR_WIDTH,
+            agents_only: false,
+            auto_opened_for_pick: false,
+            motion: None,
+            selected: 0,
+            scroll: 0.0,
+            max_scroll: 0.0,
+            pending_payload: None,
+            hover: None,
+            hits: Vec::new(),
+        }
+    }
+}
+
 impl AgentPanelUi {
-    /// 命中测试面板内坐标。
+    /// 命中测试边栏内坐标。
     pub(crate) fn hit_at(&self, x: f32, y: f32) -> Option<AgentPanelHit> {
         self.hits
             .iter()
             .find(|(rect, _)| rect.contains(x, y))
             .map(|&(_, hit)| hit)
+    }
+
+    /// 返回指定命中项的绘制区域，用于悬停工具提示锚点定位。
+    pub(crate) fn rect_of(&self, target: AgentPanelHit) -> Option<Rect> {
+        self.hits
+            .iter()
+            .find(|&&(_, hit)| hit == target)
+            .map(|&(rect, _)| rect)
     }
 
     /// 滚动列表。
@@ -146,6 +183,8 @@ impl TincApp {
             if !agents_only.is_empty() {
                 out = agents_only;
             }
+        } else if self.agent_panel.agents_only {
+            out.retain(|e| e.agent.is_some());
         }
         out.sort_by(|a, b| {
             b.priority
@@ -157,7 +196,7 @@ impl TincApp {
         out
     }
 
-    /// 返回当前窗口内最紧急的 Agent 状态，用于顶栏总览入口的状态指示点。
+    /// 返回当前窗口内最紧急的 Agent 状态，用于顶栏边栏开关按钮的状态指示点。
     pub(crate) fn agent_panel_attention_level(&self) -> Option<StatusState> {
         let mut best: Option<(u8, StatusState)> = None;
         for tab in &self.tabs {
@@ -179,41 +218,56 @@ impl TincApp {
         best.map(|(_, s)| s)
     }
 
-    /// 打开 Agent 状态总览面板（可选附带待发送给目标 Agent 的载荷）。
+    /// 展开左侧 Agent 总览边栏（可选附带待发送给目标 Agent 的载荷）。
     pub(crate) fn open_agent_panel(&mut self, pending_payload: Option<String>) {
         if self.settings.open {
             self.close_settings();
         }
-        self.dismiss_tooltip();
-        self.finish_rename(true);
+        let was_open = self.agent_panel.open;
+        let from = self.agent_sidebar_shown();
         self.agent_panel.open = true;
-        self.agent_panel.selected = 0;
-        self.agent_panel.scroll = 0.0;
         self.agent_panel.hover = None;
-        self.agent_panel.pending_payload = pending_payload;
-        self.agent_panel.reply.set_text("");
-        self.set_focus(Focus::AgentPanel);
-        self.reset_blink();
+        if !was_open {
+            self.agent_panel.selected = 0;
+            self.agent_panel.scroll = 0.0;
+            self.agent_panel.motion = self
+                .animations_enabled()
+                .then(|| (from, Instant::now()));
+        }
+        if let Some(payload) = pending_payload {
+            self.agent_panel.auto_opened_for_pick = !was_open;
+            self.agent_panel.pending_payload = Some(payload);
+            self.agent_panel.selected = 0;
+            self.set_focus(Focus::AgentPanel);
+            self.reset_blink();
+        }
+        self.sync_terminal_sizes();
+        self.mark_state_dirty();
         self.update_cursor_icon();
         self.request_redraw();
     }
 
-    /// 关闭 Agent 状态总览面板。
+    /// 收起左侧 Agent 总览边栏。
     pub(crate) fn close_agent_panel(&mut self) {
         if !self.agent_panel.open {
             return;
         }
+        let from = self.agent_sidebar_shown();
         self.agent_panel.open = false;
+        self.agent_panel.auto_opened_for_pick = false;
         self.agent_panel.hover = None;
         self.agent_panel.pending_payload = None;
-        self.agent_panel.reply.set_text("");
-        self.ime.field_preedit.clear();
+        self.agent_panel.motion = self
+            .animations_enabled()
+            .then(|| (from, Instant::now()));
         self.settle_focus();
+        self.sync_terminal_sizes();
+        self.mark_state_dirty();
         self.update_cursor_icon();
         self.request_redraw();
     }
 
-    /// 切换 Agent 状态总览面板开关（`⇧⌘A`）。
+    /// 切换左侧 Agent 总览边栏开关（`⇧⌘A`）。
     pub(crate) fn toggle_agent_panel(&mut self) {
         if self.agent_panel.open {
             self.close_agent_panel();
@@ -222,14 +276,25 @@ impl TincApp {
         }
     }
 
-    /// 跳转到指定窗格并关闭总览面板。
+    /// 在边栏中点击或回车聚焦指定窗格（不关闭边栏，且保持键盘焦点在终端）。
     pub(crate) fn jump_to_pane(&mut self, pane_id: u16) {
-        self.close_agent_panel();
         let _ = self.ipc_focus_pane(pane_id);
         if let Some(pane) = self.pane_by_id_mut(pane_id) {
             pane.mark_seen();
         }
+        self.set_focus(Focus::Terminal);
         self.request_redraw();
+    }
+
+    /// 取消「选择目标 Agent 发送」模式；若边栏是为此临时展开的则自动收起。
+    pub(crate) fn cancel_agent_pick(&mut self) {
+        self.agent_panel.pending_payload = None;
+        if self.agent_panel.auto_opened_for_pick {
+            self.close_agent_panel();
+        } else {
+            self.set_focus(Focus::Terminal);
+            self.request_redraw();
+        }
     }
 
     /// 在面板内向指定窗格发送快捷回复文本（追加回车，人工操作不受外部写入锁限制）。
@@ -257,7 +322,12 @@ impl TincApp {
             self.send_bytes_to_pane(target_pane, bytes);
             self.external_writes.insert(target_pane, Instant::now());
         }
-        self.close_agent_panel();
+        self.agent_panel.pending_payload = None;
+        if self.agent_panel.auto_opened_for_pick {
+            self.close_agent_panel();
+        } else {
+            self.set_focus(Focus::Terminal);
+        }
         let _ = self.ipc_focus_pane(target_pane);
         self.request_redraw();
     }
@@ -290,7 +360,7 @@ impl TincApp {
         out
     }
 
-    /// 路由载荷到目标 Agent 窗格：单个目标直接注入；多个目标打开总览面板选择；无目标弹出提示。
+    /// 路由载荷到目标 Agent 窗格：单个目标直接注入；多个目标打开总览边栏选择；无目标弹出提示。
     fn route_payload_to_agent(&mut self, source_pane: u16, payload: String) {
         let targets = self.agent_target_panes(source_pane);
         match targets.as_slice() {
@@ -416,8 +486,8 @@ impl TincApp {
         self.route_payload_to_agent(source_id, payload);
     }
 
-    /// 处理 Agent 总览面板打开时的键盘事件。
-    pub(super) fn on_key_agent_panel(&mut self, event: &KeyEvent, cmd: bool) {
+    /// 处理焦点位于 Agent 面板（选目标模式）时的键盘导航事件。
+    pub(super) fn on_key_agent_panel(&mut self, event: &KeyEvent) {
         let entries = self.agent_panel_entries();
         let count = entries.len();
         if count > 0 && self.agent_panel.selected >= count {
@@ -425,7 +495,12 @@ impl TincApp {
         }
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                self.close_agent_panel();
+                if self.agent_panel.pending_payload.is_some() {
+                    self.cancel_agent_pick();
+                } else {
+                    self.set_focus(Focus::Terminal);
+                    self.request_redraw();
+                }
             }
             Key::Named(NamedKey::ArrowUp) => {
                 if count > 0 {
@@ -450,32 +525,11 @@ impl TincApp {
                 let pane_id = entry.pane_id;
                 if let Some(payload) = self.agent_panel.pending_payload.clone() {
                     self.send_payload_to_pane(pane_id, &payload);
-                    return;
-                }
-                let text = self.agent_panel.reply.text().to_owned();
-                if text.is_empty() || cmd {
-                    self.jump_to_pane(pane_id);
                 } else {
-                    self.send_quick_reply(pane_id, &text);
-                    self.agent_panel.reply.set_text("");
-                    self.reset_blink();
-                    self.request_redraw();
+                    self.jump_to_pane(pane_id);
                 }
             }
-            _ => {
-                if self.agent_panel.pending_payload.is_none() {
-                    let clip = self.clipboard.as_mut();
-                    super::keyboard::handle_field_key_pub(
-                        &mut self.agent_panel.reply,
-                        event,
-                        self.modifiers,
-                        cmd,
-                        clip,
-                    );
-                    self.reset_blink();
-                    self.request_redraw();
-                }
-            }
+            _ => {}
         }
     }
 }

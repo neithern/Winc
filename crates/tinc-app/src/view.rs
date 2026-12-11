@@ -139,16 +139,15 @@ pub(in crate::view) mod editor {
     }
 }
 
-/// 绘制一帧 Tinc 主窗口：顶栏标签、终端窗格、查找条、设置浮层及统一悬停工具提示。
+/// 绘制一帧 Tinc 主窗口：左侧 Agent 边栏、顶栏标签、终端窗格、查找条、设置浮层及统一悬停工具提示。
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
     frame.surface(full, app.palette.editor_bg);
+    app.ime_cursor = None;
+    agent_panel::draw(app, frame);
     terminal::draw(app, frame);
     if app.settings.open {
         settings::draw(app, frame);
-    }
-    if app.agent_panel.open {
-        agent_panel::draw(app, frame);
     }
     if app.confirm.is_some() {
         confirm::draw(app, frame);

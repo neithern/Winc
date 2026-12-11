@@ -52,6 +52,10 @@ pub(crate) struct SavedWindow {
     pub window: Option<WindowFrame>,
     /// 活动标签下标。
     pub active: usize,
+    /// 左侧 Agent 总览边栏是否展开。
+    pub agent_sidebar_open: bool,
+    /// 左侧 Agent 总览边栏宽度（逻辑像素）。
+    pub agent_sidebar_width: Option<f32>,
     /// 已打开的标签列表。
     pub tabs: Vec<SavedTab>,
 }
@@ -163,6 +167,12 @@ impl TincState {
                 out.push_str("      },\n");
             }
             out.push_str(&format!("      \"active\": {},\n", win.active));
+            if win.agent_sidebar_open {
+                out.push_str("      \"agentSidebarOpen\": true,\n");
+            }
+            if let Some(w) = win.agent_sidebar_width {
+                out.push_str(&format!("      \"agentSidebarWidth\": {:.0},\n", w));
+            }
             out.push_str("      \"tabs\": [\n");
             for (ti, tab) in win.tabs.iter().enumerate() {
                 out.push_str("        {\n");
@@ -221,6 +231,15 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
         .get("active")
         .and_then(Json::as_number)
         .map_or(0, |n| n.max(0.0) as usize);
+    let agent_sidebar_open = obj
+        .get("agentSidebarOpen")
+        .and_then(Json::as_bool)
+        .unwrap_or(false);
+    let agent_sidebar_width = obj
+        .get("agentSidebarWidth")
+        .and_then(Json::as_number)
+        .map(|w| w as f32)
+        .filter(|&w| w >= crate::theme::MIN_PANEL_WIDTH && w <= 1200.0);
     let mut tabs = Vec::new();
     if let Some(arr) = obj.get("tabs").and_then(Json::as_array) {
         for item in arr {
@@ -290,6 +309,8 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
     SavedWindow {
         window,
         active: active.min(tabs.len().saturating_sub(1)),
+        agent_sidebar_open,
+        agent_sidebar_width,
         tabs,
     }
 }
@@ -380,6 +401,8 @@ mod tests {
                         maximized: false,
                     }),
                     active: 0,
+                    agent_sidebar_open: true,
+                    agent_sidebar_width: Some(310.0),
                     tabs: vec![SavedTab {
                         name: "prod".to_owned(),
                         pinned: true,
@@ -396,6 +419,8 @@ mod tests {
                 SavedWindow {
                     window: None,
                     active: 0,
+                    agent_sidebar_open: false,
+                    agent_sidebar_width: None,
                     tabs: vec![SavedTab {
                         name: String::new(),
                         pinned: false,
@@ -415,6 +440,10 @@ mod tests {
         assert_eq!(parsed.last_version.as_deref(), Some("0.1.0"));
         assert_eq!(parsed.focused, 1);
         assert_eq!(parsed.windows.len(), 2);
+        assert!(parsed.windows[0].agent_sidebar_open);
+        assert_eq!(parsed.windows[0].agent_sidebar_width, Some(310.0));
+        assert!(!parsed.windows[1].agent_sidebar_open);
+        assert_eq!(parsed.windows[1].agent_sidebar_width, None);
         assert!(parsed.windows[0].tabs[0].pinned);
         assert!(!parsed.windows[1].tabs[0].pinned);
         assert_eq!(parsed.windows[0].tabs[0].name, "prod");
