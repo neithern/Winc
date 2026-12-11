@@ -1511,8 +1511,9 @@ fn draw_about_page(
     let ai_y = draw_heading(app, frame, x, ai_y, w, "Agent 支持", clip);
     let ai_rows = [
         ("状态与通知", "OSC 7501 状态条、系统通知与启发式回退"),
-        ("CLI 与控制", "tinc ls / new / split / send / capture / focus"),
-        ("事件驱动等待", "tinc wait 与 send --wait（阻塞保护）"),
+        ("CLI 与控制", "tinc ls / new / split(-d) / send / focus / close / tag"),
+        ("结构化捕获", "tinc capture --last-command（OSC 133 退出码、耗时与纯文本）"),
+        ("事件驱动等待", "tinc wait 多窗格/多标签（any|all）与 send --wait 阻塞保护"),
         ("跳转与桥接", "⌘⇧. 跳至待处理终端，tinc hooks / skill 集成"),
         ("文件打开", "⌘+点击路径按系统默认应用打开，支持编辑器跳行与可执行文件确认"),
         ("单击移动光标", "命令行内直接单击定位光标，支持折行且不影响拖动选字"),
