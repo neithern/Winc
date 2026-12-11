@@ -836,9 +836,9 @@ impl QuickTerminalHotkey {
 pub(crate) struct TincPrefs {
     /// 是否允许在普通 Shell 命令行内直接左键单击移动光标（默认开启）。
     pub click_to_move_cursor: bool,
-    /// 窗口背景不透明度（百分比 `40..=100`，默认 `100`）。
+    /// 窗口背景不透明度（百分比 `40..=100`，默认 `90`）。
     pub window_opacity: u8,
-    /// 是否启用 macOS 毛玻璃背景（默认关闭）。
+    /// 是否启用 macOS 毛玻璃背景（默认开启）。
     pub window_vibrancy: bool,
     /// 全局下拉终端热键（macOS 默认 `⌃\``）。
     pub quick_terminal_hotkey: QuickTerminalHotkey,
@@ -852,8 +852,8 @@ impl Default for TincPrefs {
     fn default() -> Self {
         Self {
             click_to_move_cursor: true,
-            window_opacity: 100,
-            window_vibrancy: false,
+            window_opacity: 90,
+            window_vibrancy: true,
             quick_terminal_hotkey: QuickTerminalHotkey::platform_default(),
             quick_terminal_height: 45,
             quick_terminal_hide_on_blur: true,
@@ -883,11 +883,11 @@ impl TincPrefs {
         let window_opacity = obj
             .get("windowOpacity")
             .and_then(winc_config::Json::as_number)
-            .map_or(100, |v| (v.round() as i64).clamp(40, 100) as u8);
+            .map_or(90, |v| (v.round() as i64).clamp(40, 100) as u8);
         let window_vibrancy = obj
             .get("windowVibrancy")
             .and_then(winc_config::Json::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(true);
         let quick_terminal_hotkey = obj
             .get("quickTerminalHotkey")
             .and_then(winc_config::Json::as_str)
@@ -988,8 +988,8 @@ pub(crate) fn is_changed(
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
         SettingKey::HcShowInHerdr => !hc.show_in_herdr,
-        SettingKey::WindowOpacity => prefs.window_opacity != 100,
-        SettingKey::WindowVibrancy => prefs.window_vibrancy,
+        SettingKey::WindowOpacity => prefs.window_opacity != 90,
+        SettingKey::WindowVibrancy => !prefs.window_vibrancy,
         SettingKey::QuickTerminalHotkey => {
             prefs.quick_terminal_hotkey != QuickTerminalHotkey::platform_default()
         }
@@ -1269,11 +1269,11 @@ pub(crate) fn apply_hit(
                     return HitEffect::HcConfigChanged;
                 }
                 SettingKey::WindowOpacity => {
-                    prefs.window_opacity = 100;
+                    prefs.window_opacity = 90;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::WindowVibrancy => {
-                    prefs.window_vibrancy = false;
+                    prefs.window_vibrancy = true;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::QuickTerminalHotkey => {
