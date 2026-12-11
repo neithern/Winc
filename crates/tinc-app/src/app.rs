@@ -519,6 +519,8 @@ pub struct TincApp {
     pending_click_move: Option<Point>,
     /// 当前正在进行矩形（列）选择的窗格编号。
     pub(crate) rect_select: Option<u16>,
+    /// 当前窗口是否为全局下拉终端（Quick Terminal）。
+    pub(crate) is_quick_terminal: bool,
     /// 当前环境是否检测到可用的 `hc` 可执行文件。
     pub(crate) hc_available: bool,
     /// 由 `herdr-core` 托管的窗格旁路状态表（按窗格编号索引）。
@@ -669,6 +671,7 @@ impl TincApp {
             prefs: settings::TincPrefs::load(),
             pending_click_move: None,
             rect_select: None,
+            is_quick_terminal: false,
             hc_available,
             hc_panes: HashMap::new(),
             hc_tx,
@@ -718,12 +721,15 @@ impl TincApp {
             }
         }
         self.window = Some(window.clone());
+        self.apply_window_appearance();
         self.place_traffic_lights();
         self.note_window_frame();
         self.start_helper();
         // 先在窗口显示前绘制首帧再显示，避免最大化启动或首帧丢失导致白屏/全空（对齐 Winc）。
         self.redraw();
-        window.set_visible(true);
+        if !self.is_quick_terminal {
+            window.set_visible(true);
+        }
         #[cfg(target_os = "macos")]
         {
             let redraw_win = Arc::clone(&window);
@@ -873,6 +879,7 @@ impl TincApp {
             if let Some(renderer) = &mut self.renderer {
                 renderer.set_background(self.palette.editor_bg);
             }
+            self.apply_window_appearance();
             if let Some(client) = &self.client {
                 client.send(&ToHelper::Theme(pty_theme(&self.palette)));
             }
@@ -920,6 +927,26 @@ impl TincApp {
         self.request_redraw();
     }
 
+    /// 应用当前窗口的透明度与 macOS 毛玻璃效果。
+    pub(crate) fn apply_window_appearance(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(window) = &self.window {
+            crate::macos::apply_window_appearance(
+                window,
+                self.prefs.window_opacity,
+                self.prefs.window_vibrancy,
+                self.palette.dark,
+            );
+        }
+    }
+
+    /// 采用同步过来的 Tinc 独立偏好并刷新窗口外观。
+    pub(crate) fn adopt_prefs(&mut self, prefs: settings::TincPrefs) {
+        self.prefs = prefs;
+        self.apply_window_appearance();
+        self.request_redraw();
+    }
+
     /// 将本窗口的配置变更增量写回 Tinc 独立的 `config.json` 并广播给其他窗口。
     fn save_config(&mut self) {
         if let Some(path) = crate::paths::config_path()
@@ -935,6 +962,9 @@ impl TincApp {
 
     /// 将当前窗口大小/位置、多标签与拆分状态保存到 `state.json`。
     pub fn save_state(&mut self) {
+        if self.is_quick_terminal {
+            return;
+        }
         let window = self.window_frame_now();
         let mut saved_tabs = Vec::new();
         for (ti, tab) in self.tabs.iter().enumerate() {
@@ -1972,6 +2002,13 @@ impl TincApp {
 
     /// 请求关闭当前窗口；若仍有程序在运行且启用了关闭前确认，则弹出窗口内确认浮层。
     pub fn request_close_window(&mut self) {
+        if self.is_quick_terminal {
+            #[cfg(target_os = "macos")]
+            if let Some(window) = &self.window {
+                crate::macos::hide_quick_window(window, false);
+            }
+            return;
+        }
         // `herdr-core` 托管的窗格在关闭窗口时仅断开 `hc attach`，进程会在后台继续运行，
         // 因此关闭窗口时不需要对这类窗格弹出强杀确认。
         let busy: Vec<&str> = self

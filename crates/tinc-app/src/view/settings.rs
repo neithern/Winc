@@ -338,6 +338,32 @@ fn draw_setting_row(
                 clip,
             );
         }
+        SettingKey::WindowOpacity => {
+            let cur = app.prefs.window_opacity;
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{cur}%"),
+                cur <= 40,
+                cur >= 100,
+                Hit::WindowOpacity(false),
+                Hit::WindowOpacity(true),
+                clip,
+            );
+        }
+        SettingKey::WindowVibrancy => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.prefs.window_vibrancy,
+            Hit::WindowVibrancy,
+            clip,
+        ),
         SettingKey::UiFont => {
             let configured = app.config.ui_font.clone();
             draw_font_row(
@@ -590,6 +616,52 @@ fn draw_setting_row(
             Some(key),
             app.config.terminal_confirm_close != Some(false),
             Hit::ConfirmClose,
+            clip,
+        ),
+        SettingKey::QuickTerminalHotkey => {
+            use crate::app::settings::QuickTerminalHotkey as Q;
+            let choices = [
+                (Q::Off, "关闭"),
+                (Q::CtrlGrave, "⌃`"),
+                (Q::OptionSpace, "⌥Space"),
+                (Q::CtrlSpace, "⌃Space"),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.prefs.quick_terminal_hotkey,
+                &choices,
+                Hit::QuickTerminalHotkey,
+                clip,
+            );
+        }
+        SettingKey::QuickTerminalHeight => {
+            let cur = app.prefs.quick_terminal_height;
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{cur}%"),
+                cur <= 30,
+                cur >= 80,
+                Hit::QuickTerminalHeight(false),
+                Hit::QuickTerminalHeight(true),
+                clip,
+            );
+        }
+        SettingKey::QuickTerminalHideOnBlur => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.prefs.quick_terminal_hide_on_blur,
+            Hit::QuickTerminalHideOnBlur,
             clip,
         ),
         SettingKey::TerminalBackend => {
@@ -1281,7 +1353,8 @@ fn draw_shortcuts_page(
                 ("向下拆分终端", &[m, "⇧", "D"]),
                 ("放大 / 还原当前窗格", &[m, "⇧", "↩"]),
                 ("广播输入到所有窗格", &[m, "⌥", "I"]),
-                ("新建独立窗口", &[m, "N"]),
+                ("显示 / 隐藏下拉终端（全局）", &["⌃", "`"]),
+                ("新建独立窗口", &[m, "N"]), 
                 ("切换上一个 / 下一个标签", &[m, "⇧", "[", " / ", "]"]),
                 ("切换上一个 / 下一个窗格", &[m, "[", " / ", "]"]),
                 ("按方向切换窗格", &[m, "⌥", "←", " / ", "→", " / ", "↑", " / ", "↓"]),
