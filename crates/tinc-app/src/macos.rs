@@ -377,6 +377,59 @@ fn sanitize_applescript(input: &str, max_chars: usize) -> String {
     out.trim().to_owned()
 }
 
+/// 判断 `window` 是否为 `winit` 创建的 Tinc 窗口（而非 `NSOpenPanel` / `NSSavePanel` 等系统面板）。
+///
+/// # Safety
+///
+/// `window` 必须是有效的 Objective-C 对象，且在主线程调用。
+unsafe fn is_winit_window(window: &AnyObject) -> bool {
+    const WINDOW: &CStr = c"WinitWindow";
+    AnyClass::get(WINDOW).is_some_and(|class| {
+        // SAFETY: 由调用方保证 `window` 有效；`isKindOfClass:` 是 `NSObject` 公开方法。
+        let kind: Bool = unsafe { msg_send![window, isKindOfClass: class] };
+        kind.as_bool()
+    })
+}
+
+/// 当键盘焦点位于系统面板（如 `NSOpenPanel` 通过 ViewBridge 承载的跨进程窗口）或系统原生 `NSText`
+/// 控件时，将标准编辑命令（`⌘C`/`⌘V`/`⌘A`）沿 AppKit 响应链派发给系统，避免被 Tinc 主菜单截获。
+fn dispatch_system_edit_action(cmd: MenuCommand) -> bool {
+    let action = match cmd {
+        MenuCommand::Copy => sel!(copy:),
+        MenuCommand::Paste => sel!(paste:),
+        MenuCommand::SelectAll => sel!(selectAll:),
+        _ => return false,
+    };
+    // SAFETY: 在主线程菜单回调中调用 AppKit 公开 API，指针均判空后使用。
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let Some(app) = app.as_ref() else {
+            return false;
+        };
+        let window: *mut AnyObject = msg_send![app, keyWindow];
+        let should_forward = window.as_ref().is_some_and(|window| {
+            if !is_winit_window(window) {
+                return true;
+            }
+            let responder: *mut AnyObject = msg_send![window, firstResponder];
+            responder.as_ref().is_some_and(|responder| {
+                let kind: Bool = msg_send![responder, isKindOfClass: class!(NSText)];
+                kind.as_bool()
+            })
+        });
+        if should_forward {
+            let _: Bool = msg_send![
+                app,
+                sendAction: action,
+                to: None::<&AnyObject>,
+                from: None::<&AnyObject>
+            ];
+            return true;
+        }
+    }
+    false
+}
+
 /// 安装 macOS 原生菜单栏、程序坞菜单及无窗口点击 Dock 重开处理。
 ///
 /// 应在事件循环启动后（`resumed` 内）调用一次；重复调用会被忽略。
@@ -388,10 +441,13 @@ pub fn install_menus(on_command: impl Fn(MenuCommand) + Send + Sync + 'static) {
     extern "C-unwind" fn menu_command(_this: *mut AnyObject, _cmd: Sel, sender: *mut AnyObject) {
         // SAFETY: `sender` 是 AppKit 传入的 `NSMenuItem`，在回调期间有效。
         let tag: Option<isize> = unsafe { sender.as_ref().map(|item| msg_send![item, tag]) };
-        if let Some(cmd) = tag.and_then(MenuCommand::from_tag)
-            && let Some(handler) = COMMAND_HANDLER.get()
-        {
-            handler(cmd);
+        if let Some(cmd) = tag.and_then(MenuCommand::from_tag) {
+            if dispatch_system_edit_action(cmd) {
+                return;
+            }
+            if let Some(handler) = COMMAND_HANDLER.get() {
+                handler(cmd);
+            }
         }
     }
 
