@@ -6,6 +6,7 @@
 //! - Tinc 通过 `winc-pty` 在窗格中运行 `hc attach [--history 1000] <addr>`，
 //!   并在关闭窗格、关闭窗口、异常断线及 `Ctrl+\` 时做好生命周期桥接。
 
+use crate::i18n::{is_en, tr};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -415,7 +416,7 @@ pub(crate) fn spawn_install(tx: Sender<HcEvent>, wake: Arc<dyn Fn() + Send + Syn
 
 fn run_install() -> Result<String, String> {
     let Some(install_dir) = hc_local_bin() else {
-        return Err("无法确定用户主目录（HOME）".to_owned());
+        return Err(tr("无法确定用户主目录（HOME）", "Unable to determine user home directory (HOME)").to_owned());
     };
     // 与 Mayoi 一致：先通过 curl 完整下载脚本，失败时直接报错而不把空内容传给 sh。
     const SCRIPT: &str = r#"s=$(curl -fsSL "$1") || { echo "hc: cannot download $1" >&2; exit 1; }; printf '%s\n' "$s" | sh"#;
@@ -438,7 +439,7 @@ fn run_install() -> Result<String, String> {
     if let Some(line) = last_line {
         Err(line.strip_prefix("hc: ").unwrap_or(line).to_owned())
     } else {
-        Err(format!("安装脚本退出异常（{}）", output.status))
+        Err(if is_en() { format!("Install script exited with error ({})", output.status) } else { format!("安装脚本退出异常（{}）", output.status) })
     }
 }
 
@@ -648,7 +649,7 @@ fn run_start(
     let out = hc_run(cfg, &arg_refs)?;
     let parsed = Json::parse(&out).ok_or_else(|| HcError {
         kind: "invalid_json".to_owned(),
-        message: "hc run 返回了无法解析的 JSON".to_owned(),
+        message: tr("hc run 返回了无法解析的 JSON", "hc run returned invalid JSON").to_owned(),
     })?;
     let addr = parsed
         .as_object()
@@ -657,7 +658,7 @@ fn run_start(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| HcError {
             kind: "missing_address".to_owned(),
-            message: "hc run 未返回终端地址".to_owned(),
+            message: tr("hc run 未返回终端地址", "hc run did not return a terminal address").to_owned(),
         })?;
     Ok(addr.to_owned())
 }
@@ -666,11 +667,11 @@ fn run_get(cfg: &HcConfig, addr: &str) -> Result<(String, String, String), HcErr
     let out = hc_run(cfg, &["get", "--json", addr])?;
     let parsed = Json::parse(&out).ok_or_else(|| HcError {
         kind: "invalid_json".to_owned(),
-        message: "hc get 返回了无法解析的 JSON".to_owned(),
+        message: tr("hc get 返回了无法解析的 JSON", "hc get returned invalid JSON").to_owned(),
     })?;
     let obj = parsed.as_object().ok_or_else(|| HcError {
         kind: "invalid_json".to_owned(),
-        message: "hc get 返回的不是 JSON 对象".to_owned(),
+        message: tr("hc get 返回的不是 JSON 对象", "hc get did not return a JSON object").to_owned(),
     })?;
     let state = obj
         .get("state")
@@ -697,7 +698,7 @@ fn run_list_live(cfg: &HcConfig) -> Result<Vec<HcLiveItem>, HcError> {
     let out = hc_run(cfg, &["ls", "--json"])?;
     let parsed = Json::parse(&out).ok_or_else(|| HcError {
         kind: "invalid_json".to_owned(),
-        message: "hc ls 返回了无法解析的 JSON".to_owned(),
+        message: tr("hc ls 返回了无法解析的 JSON", "hc ls returned invalid JSON").to_owned(),
     })?;
     let arr = parsed
         .as_array()
@@ -709,7 +710,7 @@ fn run_list_live(cfg: &HcConfig) -> Result<Vec<HcLiveItem>, HcError> {
         })
         .ok_or_else(|| HcError {
             kind: "invalid_json".to_owned(),
-            message: "hc ls 返回格式异常".to_owned(),
+            message: tr("hc ls 返回格式异常", "Unexpected hc ls response format").to_owned(),
         })?;
     let mut items = Vec::new();
     for entry in arr {
@@ -753,7 +754,7 @@ fn run_list_machines(cfg: &HcConfig) -> Result<Vec<HcMachine>, HcError> {
     let out = hc_run(cfg, &["machine", "ls", "--json"])?;
     let parsed = Json::parse(&out).ok_or_else(|| HcError {
         kind: "invalid_json".to_owned(),
-        message: "hc machine ls 返回了无法解析的 JSON".to_owned(),
+        message: tr("hc machine ls 返回了无法解析的 JSON", "hc machine ls returned invalid JSON").to_owned(),
     })?;
     let arr = parsed
         .as_array()
@@ -765,7 +766,7 @@ fn run_list_machines(cfg: &HcConfig) -> Result<Vec<HcMachine>, HcError> {
         })
         .ok_or_else(|| HcError {
             kind: "invalid_json".to_owned(),
-            message: "hc machine ls 返回格式异常".to_owned(),
+            message: tr("hc machine ls 返回格式异常", "Unexpected hc machine ls response format").to_owned(),
         })?;
     let mut machines = Vec::new();
     for entry in arr {
@@ -845,7 +846,7 @@ fn run_start_ssh(
 fn hc_run(cfg: &HcConfig, args: &[&str]) -> Result<String, HcError> {
     let bin = resolve_hc_bin(cfg).ok_or_else(|| HcError {
         kind: "not_installed".to_owned(),
-        message: "未找到 hc（herdr-core）可执行文件".to_owned(),
+        message: tr("未找到 hc（herdr-core）可执行文件", "hc (herdr-core) binary not found").to_owned(),
     })?;
     let mut cmd = Command::new(&bin);
     cmd.args(args);
@@ -856,7 +857,7 @@ fn hc_run(cfg: &HcConfig, args: &[&str]) -> Result<String, HcError> {
     }
     let output = cmd.output().map_err(|err| HcError {
         kind: "spawn_failed".to_owned(),
-        message: format!("启动 {bin} 失败：{err}"),
+        message: if is_en() { format!("Failed to launch {bin}: {err}") } else { format!("启动 {bin} 失败：{err}") },
     })?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -896,7 +897,7 @@ fn parse_hc_error(stderr: &[u8], code: Option<i32>) -> HcError {
     } else {
         HcError {
             kind: String::new(),
-            message: format!("hc 退出码 {}", code.unwrap_or(-1)),
+            message: if is_en() { format!("hc exited with code {}", code.unwrap_or(-1)) } else { format!("hc 退出码 {}", code.unwrap_or(-1)) },
         }
     }
 }

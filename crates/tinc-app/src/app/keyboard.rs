@@ -602,12 +602,44 @@ impl TincApp {
         self.settings.shell_command_busy = false;
         self.settings.shell_command_status = shell_command::current_status();
         self.settings.shell_command_notice = done.outcome.map(|outcome| match outcome {
-            Outcome::Installed => ("已安装至 /usr/local/bin/tinc".to_owned(), false),
-            Outcome::Uninstalled => ("已卸载 /usr/local/bin/tinc".to_owned(), false),
-            Outcome::NotInstalled => ("尚未安装 tinc 命令".to_owned(), false),
-            Outcome::Occupied => ("/usr/local/bin/tinc 已被其他程序占用".to_owned(), true),
-            Outcome::Denied => ("权限不足，未能写入 /usr/local/bin".to_owned(), true),
-            Outcome::Failed(err) => (format!("操作失败：{err}"), true),
+            Outcome::Installed => (
+                crate::i18n::tr("已安装至 /usr/local/bin/tinc", "Installed to /usr/local/bin/tinc")
+                    .to_owned(),
+                false,
+            ),
+            Outcome::Uninstalled => (
+                crate::i18n::tr("已卸载 /usr/local/bin/tinc", "Uninstalled /usr/local/bin/tinc")
+                    .to_owned(),
+                false,
+            ),
+            Outcome::NotInstalled => (
+                crate::i18n::tr("尚未安装 tinc 命令", "tinc command is not installed").to_owned(),
+                false,
+            ),
+            Outcome::Occupied => (
+                crate::i18n::tr(
+                    "/usr/local/bin/tinc 已被其他程序占用",
+                    "/usr/local/bin/tinc is already used by another program",
+                )
+                .to_owned(),
+                true,
+            ),
+            Outcome::Denied => (
+                crate::i18n::tr(
+                    "权限不足，未能写入 /usr/local/bin",
+                    "Permission denied writing to /usr/local/bin",
+                )
+                .to_owned(),
+                true,
+            ),
+            Outcome::Failed(err) => (
+                if crate::i18n::is_en() {
+                    format!("Operation failed: {err}")
+                } else {
+                    format!("操作失败：{err}")
+                },
+                true,
+            ),
         });
         self.request_redraw();
     }
@@ -686,9 +718,13 @@ impl TincApp {
         if needs_confirm {
             let lines = text.lines().count().max(2);
             self.open_confirm(
-                "确认粘贴多行内容？".to_owned(),
-                format!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。"),
-                "粘贴".to_owned(),
+                crate::i18n::tr("确认粘贴多行内容？", "Paste multi-line content?").to_owned(),
+                if crate::i18n::is_en() {
+                    format!("Clipboard contains {lines} lines. Pasting directly into the terminal may immediately execute commands.")
+                } else {
+                    format!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。")
+                },
+                crate::i18n::tr("粘贴", "Paste").to_owned(),
                 false,
                 ConfirmAction::Paste { pane, text },
             );

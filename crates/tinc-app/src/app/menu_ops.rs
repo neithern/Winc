@@ -1,5 +1,6 @@
 //! 原生菜单栏、右键上下文菜单及字体/Shell/SSH 弹出菜单处理。
 
+use crate::i18n::tr;
 use super::*;
 
 impl TincApp {
@@ -379,7 +380,7 @@ impl TincApp {
             .collect();
         if items.is_empty() {
             items.push(Some(ContextItem::new(
-                "未在 ~/.ssh/config 中找到 SSH 主机",
+                tr("未在 ~/.ssh/config 中找到 SSH 主机", "No SSH hosts found in ~/.ssh/config"),
                 MenuCommand::NewTab,
                 false,
             )));
@@ -387,12 +388,12 @@ impl TincApp {
         if self.hc_available {
             items.push(None);
             items.push(Some(ContextItem::new(
-                "附加 herdr-core 终端…",
+                tr("附加 herdr-core 终端…", "Attach herdr-core Terminal…"),
                 MenuCommand::AttachHcMenu,
                 true,
             )));
             items.push(Some(ContextItem::new(
-                "远程 herdr-core 机器…",
+                tr("远程 herdr-core 机器…", "Remote herdr-core Machines…"),
                 MenuCommand::RemoteHcMachinesMenu,
                 true,
             )));
@@ -423,21 +424,21 @@ impl TincApp {
                 .is_some();
             let mut items = vec![
                 // 标签管理
-                Some(ContextItem::new("重命名标签", MenuCommand::RenameTab(i), true)),
+                Some(ContextItem::new(tr("重命名标签", "Rename Tab"), MenuCommand::RenameTab(i), true)),
                 Some(ContextItem::new(
-                    if pinned { "取消固定" } else { "固定标签" },
+                    if pinned { tr("取消固定", "Unpin Tab") } else { tr("固定标签", "Pin Tab") },
                     MenuCommand::TogglePinTab(i),
                     true,
                 )),
                 // 分屏操作
                 None,
-                Some(ContextItem::new("向右拆分", MenuCommand::SplitRight, true)),
-                Some(ContextItem::new("向下拆分", MenuCommand::SplitDown, true)),
+                Some(ContextItem::new(tr("向右拆分", "Split Right"), MenuCommand::SplitRight, true)),
+                Some(ContextItem::new(tr("向下拆分", "Split Down"), MenuCommand::SplitDown, true)),
             ];
             if has_hc_addr {
                 items.push(None);
                 items.push(Some(ContextItem::new(
-                    "复制 herdr-core 地址",
+                    tr("复制 herdr-core 地址", "Copy herdr-core Address"),
                     MenuCommand::CopyHcAddress(i),
                     true,
                 )));
@@ -445,12 +446,12 @@ impl TincApp {
             // 关闭操作
             items.push(None);
             items.push(Some(ContextItem::new(
-                "关闭其他标签",
+                tr("关闭其他标签", "Close Other Tabs"),
                 MenuCommand::CloseOtherTabs(i),
                 has_other_unpinned,
             )));
             items.push(Some(ContextItem::new(
-                "关闭标签",
+                tr("关闭标签", "Close Tab"),
                 MenuCommand::CloseTab(i),
                 true,
             )));
@@ -481,13 +482,13 @@ impl TincApp {
             Some((b.id, has_cmd, has_out))
         });
         let mut items: Vec<Option<ContextItem>> = vec![
-            Some(ContextItem::new("复制", MenuCommand::Copy, has_selection)),
-            Some(ContextItem::new("粘贴", MenuCommand::Paste, true)),
-            Some(ContextItem::new("全选", MenuCommand::SelectAll, true)),
+            Some(ContextItem::new(tr("复制", "Copy"), MenuCommand::Copy, has_selection)),
+            Some(ContextItem::new(tr("粘贴", "Paste"), MenuCommand::Paste, true)),
+            Some(ContextItem::new(tr("全选", "Select All"), MenuCommand::SelectAll, true)),
         ];
         if has_selection {
             items.push(Some(ContextItem::new(
-                "发送选区给 Agent",
+                tr("发送选区给 Agent", "Send Selection to Agent"),
                 MenuCommand::SendToAgent,
                 true,
             )));
@@ -495,22 +496,22 @@ impl TincApp {
         if let Some((block_id, has_cmd, has_out)) = block_info {
             items.push(None);
             items.push(Some(ContextItem::new(
-                "复制命令",
+                tr("复制命令", "Copy Command"),
                 MenuCommand::CopyCommand(block_id),
                 has_cmd,
             )));
             items.push(Some(ContextItem::new(
-                "复制输出",
+                tr("复制输出", "Copy Output"),
                 MenuCommand::CopyOutput(block_id),
                 has_out,
             )));
             items.push(Some(ContextItem::new(
-                "重新运行",
+                tr("重新运行", "Rerun Command"),
                 MenuCommand::RerunCommand(block_id),
                 has_cmd,
             )));
             items.push(Some(ContextItem::new(
-                "发送命令与输出给 Agent",
+                tr("发送命令与输出给 Agent", "Send Command & Output to Agent"),
                 MenuCommand::SendBlockToAgent(block_id),
                 has_cmd || has_out,
             )));
@@ -521,18 +522,18 @@ impl TincApp {
         // 分屏与窗格布局
         items.push(None);
         items.push(Some(ContextItem::new(
-            "向右拆分",
+            tr("向右拆分", "Split Right"),
             MenuCommand::SplitRight,
             true,
         )));
         items.push(Some(ContextItem::new(
-            "向下拆分",
+            tr("向下拆分", "Split Down"),
             MenuCommand::SplitDown,
             true,
         )));
         if pane_count > 1 {
             items.push(Some(ContextItem::new(
-                if zoomed { "还原窗格" } else { "放大窗格" },
+                if zoomed { tr("还原窗格", "Restore Pane") } else { tr("放大窗格", "Zoom Pane") },
                 MenuCommand::ToggleZoomPane,
                 true,
             )));
@@ -542,9 +543,9 @@ impl TincApp {
         if pane_count > 1 {
             items.push(Some(ContextItem::new(
                 if broadcasting {
-                    "停止广播输入"
+                    tr("停止广播输入", "Stop Broadcasting Input")
                 } else {
-                    "广播输入到所有窗格"
+                    tr("广播输入到所有窗格", "Broadcast Input to All Panes")
                 },
                 MenuCommand::ToggleBroadcastInput,
                 true,
@@ -553,17 +554,17 @@ impl TincApp {
         let locked = self.active_pane_locked();
         items.push(Some(
             ContextItem::new(
-                if locked { "解锁窗格" } else { "锁定窗格" },
+                if locked { tr("解锁窗格", "Unlock Pane") } else { tr("锁定窗格", "Lock Pane") },
                 MenuCommand::ToggleLockPane,
                 true,
             )
-            .with_subtitle(if locked { "允许外部写入" } else { "防止外部写入" }),
+            .with_subtitle(if locked { tr("允许外部写入", "Allow external writes") } else { tr("防止外部写入", "Prevent external writes") }),
         ));
         // 查找与清屏
         items.push(None);
         items.extend([
-            Some(ContextItem::new("查找…", MenuCommand::Find, true)),
-            Some(ContextItem::new("清屏", MenuCommand::Clear, true)),
+            Some(ContextItem::new(tr("查找…", "Find…"), MenuCommand::Find, true)),
+            Some(ContextItem::new(tr("清屏", "Clear"), MenuCommand::Clear, true)),
         ]);
         crate::macos::popup_context_menu(&window, x, y, &items);
     }

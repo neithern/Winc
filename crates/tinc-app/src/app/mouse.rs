@@ -1,5 +1,6 @@
 //! 鼠标悬停提示、指针图标、点击/拖选/分屏拖拽与滚轮/捏合缩放处理。
 
+use crate::i18n::{is_en, tr};
 use super::*;
 
 /// 触控板按住主修饰键调整字号时，每调整一档所需的滚动距离（逻辑像素，对齐 Winc）。
@@ -13,24 +14,24 @@ impl TincApp {
     pub(crate) fn tooltip_spec(hit: HeaderHit) -> Option<(&'static str, Option<&'static str>)> {
         let mac = cfg!(target_os = "macos");
         Some(match hit {
-            HeaderHit::New => ("新建终端", Some(if mac { "⌘T" } else { "Ctrl+Shift+T" })),
-            HeaderHit::ConnectMenu => ("连接到 SSH 主机", None),
-            HeaderHit::AgentPanel => ("Agent 面板", Some(if mac { "⇧⌘A" } else { "Ctrl+Shift+A" })),
-            HeaderHit::Split => ("向右拆分终端（⇧⌘D 向下拆分）", Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
-            HeaderHit::ZoomPane => ("还原分屏布局", Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" })),
-            HeaderHit::BroadcastInput => ("关闭广播输入", Some(if mac { "⌥⌘I" } else { "Alt+Ctrl+Shift+I" })),
-            HeaderHit::LockPane => ("点击解锁窗格（允许外部写入）", Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" })),
-            HeaderHit::Find => ("查找", Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
-            HeaderHit::Close(_) => ("关闭标签", Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
-            HeaderHit::Unpin(_) => ("取消固定", None),
-            HeaderHit::FindPrev => ("上一处", Some("⇧↩")),
-            HeaderHit::FindNext => ("下一处", Some("↩")),
-            HeaderHit::FindClose => ("关闭", Some("Esc")),
-            HeaderHit::FindCase => ("区分大小写", None),
-            HeaderHit::FindWord => ("全字匹配", None),
-            HeaderHit::FindRegex => ("使用正则表达式", None),
-            HeaderHit::DismissError => ("关闭提示", None),
-            HeaderHit::CancelUpload => ("取消上传", None),
+            HeaderHit::New => (tr("新建终端", "New Terminal"), Some(if mac { "⌘T" } else { "Ctrl+Shift+T" })),
+            HeaderHit::ConnectMenu => (tr("连接到 SSH 主机", "Connect to SSH Host"), None),
+            HeaderHit::AgentPanel => (tr("Agent 面板", "Agent Panel"), Some(if mac { "⇧⌘A" } else { "Ctrl+Shift+A" })),
+            HeaderHit::Split => (tr("向右拆分终端（⇧⌘D 向下拆分）", "Split Right (⇧⌘D to Split Down)"), Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
+            HeaderHit::ZoomPane => (tr("还原分屏布局", "Restore Split Layout"), Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" })),
+            HeaderHit::BroadcastInput => (tr("关闭广播输入", "Stop Broadcasting Input"), Some(if mac { "⌥⌘I" } else { "Alt+Ctrl+Shift+I" })),
+            HeaderHit::LockPane => (tr("点击解锁窗格（允许外部写入）", "Click to unlock pane (allow external writes)"), Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" })),
+            HeaderHit::Find => (tr("查找", "Find"), Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
+            HeaderHit::Close(_) => (tr("关闭标签", "Close Tab"), Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
+            HeaderHit::Unpin(_) => (tr("取消固定", "Unpin"), None),
+            HeaderHit::FindPrev => (tr("上一处", "Previous Match"), Some("⇧↩")),
+            HeaderHit::FindNext => (tr("下一处", "Next Match"), Some("↩")),
+            HeaderHit::FindClose => (tr("关闭", "Close"), Some("Esc")),
+            HeaderHit::FindCase => (tr("区分大小写", "Match Case"), None),
+            HeaderHit::FindWord => (tr("全字匹配", "Whole Word"), None),
+            HeaderHit::FindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
+            HeaderHit::DismissError => (tr("关闭提示", "Dismiss"), None),
+            HeaderHit::CancelUpload => (tr("取消上传", "Cancel Upload"), None),
             HeaderHit::Tab(_) | HeaderHit::Restart | HeaderHit::FindBar => return None,
         })
     }
@@ -40,7 +41,7 @@ impl TincApp {
         hit: settings::Hit,
     ) -> Option<(&'static str, Option<&'static str>)> {
         Some(match hit {
-            settings::Hit::RefreshAgents => ("重新检测", None),
+            settings::Hit::RefreshAgents => (tr("重新检测", "Refresh"), None),
             _ => return None,
         })
     }
@@ -52,23 +53,23 @@ impl TincApp {
     ) -> Option<(&'static str, Option<&'static str>)> {
         use agent_panel::AgentPanelHit as H;
         Some(match hit {
-            H::Approve(_) => ("一键允许（发送 y）", None),
+            H::Approve(_) => (tr("一键允许（发送 y）", "Approve (send y)"), None),
             H::ToggleLock(id) => {
                 if self.locked_panes.contains(&id) {
-                    ("解锁窗格（允许外部写入）", None)
+                    (tr("解锁窗格（允许外部写入）", "Unlock pane (allow external writes)"), None)
                 } else {
-                    ("锁定窗格（防止外部写入）", None)
+                    (tr("锁定窗格（防止外部写入）", "Lock pane (prevent external writes)"), None)
                 }
             }
-            H::SendTarget(_) => ("发送到此 Agent", None),
+            H::SendTarget(_) => (tr("发送到此 Agent", "Send to this Agent"), None),
             H::FilterAgents => {
                 if self.agent_panel.agents_only {
-                    ("显示全部终端窗格", None)
+                    (tr("显示全部终端窗格", "Show all terminal panes"), None)
                 } else {
-                    ("仅显示运行中的 Agent", None)
+                    (tr("仅显示运行中的 Agent", "Show running Agents only"), None)
                 }
             }
-            H::Close => ("取消发送", Some("Esc")),
+            H::Close => (tr("取消发送", "Cancel"), Some("Esc")),
             H::Resize | H::Row(_) | H::Sidebar => return None,
         })
     }
@@ -608,9 +609,9 @@ impl TincApp {
                                         .iter()
                                         .find(|(k, _)| *k == kind)
                                         .map(|(_, s)| s.summary())
-                                        .unwrap_or("已配置");
+                                        .unwrap_or(tr("已配置", "Configured"));
                                     self.settings.agent_notice =
-                                        Some((kind, format!("已完成（{status}）"), false));
+                                        Some((kind, if is_en() { format!("Done ({status})") } else { format!("已完成（{status}）") }, false));
                                 }
                                 Err(err) => {
                                     self.settings.agent_notice = Some((kind, err, true));

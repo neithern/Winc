@@ -6,7 +6,9 @@
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
 use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeChoice};
-use winc_i18n::t;
+use winc_i18n::{Locale, LocaleChoice, t};
+
+use crate::i18n::{is_en, tr};
 
 use super::*;
 use crate::app::settings::{
@@ -103,14 +105,14 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         app,
         header.x + SETTINGS_PAD,
         header,
-        "设置",
+        tr("设置", "Settings"),
         p.text_muted,
         header,
     );
     let arrow = (hx + 10.0, header.y + header.h / 2.0);
     icons::chevron(frame, arrow, 6.5, Direction::Right, p.text_dim, header);
     let page_title = if searching {
-        "搜索结果"
+        tr("搜索结果", "Search Results")
     } else {
         app.settings.page.title()
     };
@@ -187,7 +189,7 @@ fn draw_search(app: &mut App, frame: &mut Frame<'_>, search: Rect) -> Option<Rec
     let x = search.x + 26.0;
     let area = Rect::new(x, search.y, (search.right() - 8.0 - x).max(0.0), search.h);
     let mut field = std::mem::take(&mut app.settings.search);
-    let caret = draw_bar_field(app, frame, area, &mut field, "搜索设置", focused);
+    let caret = draw_bar_field(app, frame, area, &mut field, tr("搜索设置", "Search settings"), focused);
     app.settings.search = field;
     caret
 }
@@ -246,7 +248,7 @@ fn draw_label_with_reset(
         let hovered = app.settings.hover == Some(Hit::Reset(key));
         let color = if hovered { p.accent } else { p.text_dim };
         let rx = end + 10.0;
-        let last = ui_text(frame, app, rx, title_rect, "恢复默认", color, clip);
+        let last = ui_text(frame, app, rx, title_rect, tr("恢复默认", "Reset"), color, clip);
         let hit = Rect::new(rx - 4.0, title_rect.y, last - rx + 8.0, title_rect.h).intersect(clip);
         if hit.h > 0.0 && hit.w > 0.0 {
             app.settings.hits.push((hit, Hit::Reset(key)));
@@ -304,11 +306,29 @@ fn draw_setting_row(
     let weight_min = *Config::FONT_WEIGHT_RANGE.start() as u16;
     let weight_max = *Config::FONT_WEIGHT_RANGE.end() as u16;
     match key {
+        SettingKey::Language => {
+            let choices = [
+                (LocaleChoice::Auto, tr("跟随系统", "Auto")),
+                (LocaleChoice::Fixed(Locale::ZhCn), Locale::ZhCn.native_name()),
+                (LocaleChoice::Fixed(Locale::EnUs), Locale::EnUs.native_name()),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.config.language.unwrap_or_default(),
+                &choices,
+                Hit::Language,
+                clip,
+            );
+        }
         SettingKey::ThemeMode => {
             let choices = [
-                (ThemeChoice::Auto, "跟随系统"),
-                (ThemeChoice::Light, "浅色"),
-                (ThemeChoice::Dark, "深色"),
+                (ThemeChoice::Auto, tr("跟随系统", "Auto")),
+                (ThemeChoice::Light, tr("浅色", "Light")),
+                (ThemeChoice::Dark, tr("深色", "Dark")),
             ];
             draw_segmented_row(
                 app,
@@ -641,7 +661,7 @@ fn draw_setting_row(
         SettingKey::QuickTerminalHotkey => {
             use crate::app::settings::QuickTerminalHotkey as Q;
             let choices = [
-                (Q::Off, "关闭"),
+                (Q::Off, tr("关闭", "Off")),
                 (Q::CtrlGrave, "⌃`"),
                 (Q::OptionSpace, "⌥Space"),
                 (Q::CtrlSpace, "⌃Space"),
@@ -686,7 +706,7 @@ fn draw_setting_row(
         ),
         SettingKey::TerminalBackend => {
             let choices = [
-                (TerminalBackend::Local, "内置 PTY"),
+                (TerminalBackend::Local, tr("内置 PTY", "Built-in PTY")),
                 (TerminalBackend::HerdrCore, "herdr-core"),
             ];
             draw_segmented_row(
@@ -745,9 +765,9 @@ fn draw_appearance(
 ) -> f32 {
     y = draw_page_sections(app, frame, clip, x, w, y, Page::Appearance);
     y += SETTINGS_GROUP_GAP;
-    y = draw_theme_section(app, frame, clip, x, w, y, "深色主题", true);
+    y = draw_theme_section(app, frame, clip, x, w, y, tr("深色主题", "Dark Themes"), true);
     y += SETTINGS_GROUP_GAP;
-    y = draw_theme_section(app, frame, clip, x, w, y, "浅色主题", false);
+    y = draw_theme_section(app, frame, clip, x, w, y, tr("浅色主题", "Light Themes"), false);
     y
 }
 
@@ -952,7 +972,7 @@ fn draw_integration_page(
 
     // 2. 后端分组：选中 herdr-core 时联动展示安装状态行与「在 Herdr 中显示」开关。
     let y = y + SETTINGS_GROUP_GAP;
-    let y = draw_heading(app, frame, x, y, w, "后端", clip);
+    let y = draw_heading(app, frame, x, y, w, tr("后端", "Backend"), clip);
     let use_hc = app.hc_config.backend == TerminalBackend::HerdrCore;
     let backend_h = setting_row_height(SettingKey::TerminalBackend);
     let show_in_herdr_h = setting_row_height(SettingKey::HcShowInHerdr);
@@ -985,7 +1005,7 @@ fn draw_integration_page(
     #[cfg(target_os = "macos")]
     let y = {
         let y = y + SETTINGS_GROUP_GAP;
-        let y = draw_heading(app, frame, x, y, w, "系统", clip);
+        let y = draw_heading(app, frame, x, y, w, tr("系统", "System"), clip);
         let g = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
         frame.rect_clipped(g, RADIUS_CARD, p.group_bg, clip);
         let r0 = Rect::new(x, y, w, SETTINGS_ROW);
@@ -999,7 +1019,7 @@ fn draw_integration_page(
     // 4. AI Agent 集成（仅展示本机已检测到的 Agent，保留内置 MCP Server 卡片，并提供刷新图标按钮）。
     let y = y + SETTINGS_GROUP_GAP;
     let heading_rect = Rect::new(x + SETTINGS_INSET, y, w - SETTINGS_INSET * 2.0, SETTINGS_TITLE);
-    ui_text_small(frame, app, heading_rect.x, heading_rect, "AI Agent 集成", p.text_dim, clip);
+    ui_text_small(frame, app, heading_rect.x, heading_rect, tr("AI Agent 集成", "AI Agent Integrations"), p.text_dim, clip);
     let btn_size = (SETTINGS_TITLE - 2.0).min(BUTTON);
     let refresh_btn = Rect::new(
         (heading_rect.right() - btn_size).round(),
@@ -1029,7 +1049,7 @@ fn draw_integration_page(
             app,
             empty_row.x + SETTINGS_INSET,
             empty_row,
-            "未检测到已安装的 AI Agent",
+            tr("未检测到已安装的 AI Agent", "No installed AI Agents detected"),
             p.text_muted,
             clip,
         );
@@ -1087,11 +1107,11 @@ fn draw_agent_integration_row(
     };
     let complete = status.is_complete();
     let btn_label = if complete {
-        "更新配置"
+        tr("更新配置", "Update")
     } else if status.supports_hooks {
-        "一键配置"
+        tr("一键配置", "Configure")
     } else {
-        "安装 Skill"
+        tr("安装 Skill", "Install Skill")
     };
     let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
     let bw = (tw + 20.0).ceil();
@@ -1137,11 +1157,11 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
     let p = &*palette;
     let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "MCP Server", p.text, clip);
     let (hint, hint_color) = if app.settings.mcp_copied {
-        ("已复制 mcpServers JSON 配置到剪贴板", p.accent)
+        (tr("已复制 mcpServers JSON 配置到剪贴板", "Copied mcpServers JSON config to clipboard"), p.accent)
     } else {
-        ("内置 tinc mcp（stdio JSON-RPC 2.0），供各 Agent 直接调用", p.text_dim)
+        (tr("内置 tinc mcp（stdio JSON-RPC 2.0），供各 Agent 直接调用", "Built-in tinc mcp (stdio JSON-RPC 2.0) for Agents"), p.text_dim)
     };
-    let btn_label = if app.settings.mcp_copied { "已复制" } else { "复制配置" };
+    let btn_label = if app.settings.mcp_copied { tr("已复制", "Copied") } else { tr("复制配置", "Copy Config") };
     let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
     let bw = (tw + 20.0).ceil();
     let btn = Rect::new(
@@ -1180,23 +1200,24 @@ fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rec
 
     let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "herdr-core", p.text, clip);
     let (hint, hint_color): (String, Color) = if busy {
-        ("正在下载并安装 herdr-core…".to_owned(), p.accent)
+        (tr("正在下载并安装 herdr-core…", "Downloading and installing herdr-core…").to_owned(), p.accent)
     } else if let Some((msg, is_err)) = &app.settings.hc_install_notice {
         (msg.clone(), if *is_err { p.error } else { p.accent })
     } else if let Some(path) = installed_path {
-        (format!("已安装（{}）", hc::shorten_home(path)), p.text_dim)
+        let short = hc::shorten_home(path);
+        (if is_en() { format!("Installed ({short})") } else { format!("已安装（{short}）") }, p.text_dim)
     } else if can_install {
-        ("未安装，可一键安装至 ~/.local/bin".to_owned(), p.text_dim)
+        (tr("未安装，可一键安装至 ~/.local/bin", "Not installed; one-click install to ~/.local/bin").to_owned(), p.text_dim)
     } else {
-        ("未安装（当前系统暂不支持一键安装）".to_owned(), p.text_dim)
+        (tr("未安装（当前系统暂不支持一键安装）", "Not installed (one-click install unavailable on this OS)").to_owned(), p.text_dim)
     };
 
     let btn_label = if busy {
-        "安装中…"
+        tr("安装中…", "Installing…")
     } else if installed {
-        "更新 herdr-core"
+        tr("更新 herdr-core", "Update herdr-core")
     } else {
-        "安装 herdr-core"
+        tr("安装 herdr-core", "Install herdr-core")
     };
     let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
     let bw = (tw + 20.0).ceil();
@@ -1251,18 +1272,18 @@ fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cl
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let is_default = app.settings.default_terminal;
-    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "默认终端", p.text, clip);
+    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, tr("默认终端", "Default Terminal"), p.text, clip);
     let hint = if is_default {
-        "当前为默认（.command / ssh://）"
+        tr("当前为默认（.command / ssh://）", "Currently default (.command / ssh://)")
     } else {
-        "接管 .command、可执行文件与 ssh://"
+        tr("接管 .command、可执行文件与 ssh://", "Handle .command, executables, and ssh://")
     };
     ui_text_small(frame, app, end + 10.0, row, hint, p.text_dim, clip);
 
     let btn_label = if is_default {
-        "恢复系统终端"
+        tr("恢复系统终端", "Restore Terminal.app")
     } else {
-        "设为默认终端"
+        tr("设为默认终端", "Set as Default")
     };
     let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
     let bw = (tw + 20.0).ceil();
@@ -1303,28 +1324,28 @@ fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip:
     let status = app.settings.shell_command_status;
     let busy = app.settings.shell_command_busy;
 
-    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "命令行工具", p.text, clip);
+    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, tr("命令行工具", "CLI Command"), p.text, clip);
     let (hint, hint_color): (&str, Color) = if busy {
-        ("正在等待系统授权…", p.accent)
+        (tr("正在等待系统授权…", "Waiting for authorization…"), p.accent)
     } else if let Some((msg, is_err)) = &app.settings.shell_command_notice {
         (msg.as_str(), if *is_err { p.error } else { p.accent })
     } else {
         match status {
-            InstallStatus::Installed => ("已安装至 /usr/local/bin/tinc", p.text_dim),
-            InstallStatus::Outdated => ("已指向旧路径，可更新至当前版本", p.text_dim),
-            InstallStatus::Occupied => ("/usr/local/bin/tinc 已被其他程序占用", p.error),
-            InstallStatus::NotInstalled => ("安装到 /usr/local/bin，供终端与 Agent 调用", p.text_dim),
+            InstallStatus::Installed => (tr("已安装至 /usr/local/bin/tinc", "Installed at /usr/local/bin/tinc"), p.text_dim),
+            InstallStatus::Outdated => (tr("已指向旧路径，可更新至当前版本", "Points to an older path; ready to update"), p.text_dim),
+            InstallStatus::Occupied => (tr("/usr/local/bin/tinc 已被其他程序占用", "/usr/local/bin/tinc is owned by another program"), p.error),
+            InstallStatus::NotInstalled => (tr("安装到 /usr/local/bin，供终端与 Agent 调用", "Install to /usr/local/bin for shell & Agent use"), p.text_dim),
         }
     };
 
     let btn_label = if busy {
-        "授权中…"
+        tr("授权中…", "Authorizing…")
     } else {
         match status {
-            InstallStatus::Installed => "卸载命令",
-            InstallStatus::Outdated => "更新 tinc 命令",
-            InstallStatus::Occupied => "已被占用",
-            InstallStatus::NotInstalled => "安装 tinc 命令",
+            InstallStatus::Installed => tr("卸载命令", "Uninstall"),
+            InstallStatus::Outdated => tr("更新 tinc 命令", "Update tinc"),
+            InstallStatus::Occupied => tr("已被占用", "Occupied"),
+            InstallStatus::NotInstalled => tr("安装 tinc 命令", "Install tinc"),
         }
     };
     let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
@@ -1531,44 +1552,45 @@ fn draw_shortcuts_page(
     } else {
         "Ctrl+Shift+"
     };
-    let groups: [(&str, &[(&str, &[&str])]); 3] = [
+    let drag_key = tr("拖动", "Drag");
+    let groups: [(&str, Vec<(&str, Vec<&str>)>); 3] = [
         (
-            "标签与窗格",
-            &[
-                ("新建终端标签", &[m, "T"]),
-                ("关闭当前窗格 / 标签", &[m, "W"]),
-                ("向右拆分终端", &[m, "D"]),
-                ("向下拆分终端", &[m, "⇧", "D"]),
-                ("放大 / 还原当前窗格", &[m, "⇧", "↩"]),
-                ("广播输入到所有窗格", &[m, "⌥", "I"]),
-                ("显示 / 隐藏下拉终端（全局）", &["⌃", "`"]),
-                ("新建独立窗口", &[m, "N"]), 
-                ("切换上一个 / 下一个标签", &[m, "⇧", "[", " / ", "]"]),
-                ("切换上一个 / 下一个窗格", &[m, "[", " / ", "]"]),
-                ("按方向切换窗格", &[m, "⌥", "←", " / ", "→", " / ", "↑", " / ", "↓"]),
-                ("跳到需要关注的终端", &[m, "⇧", "."]),
-                ("切换 Agent 面板", &[m, "⇧", "A"]),
-                ("发送选区 / 命令给 Agent", &[m, "⇧", "E"]),
-                ("锁定 / 解锁当前窗格（防止外部写入）", &[m, "⇧", "L"]),
+            tr("标签与窗格", "Tabs & Panes"),
+            vec![
+                (tr("新建终端标签", "New Terminal Tab"), vec![m, "T"]),
+                (tr("关闭当前窗格 / 标签", "Close Current Pane / Tab"), vec![m, "W"]),
+                (tr("向右拆分终端", "Split Right"), vec![m, "D"]),
+                (tr("向下拆分终端", "Split Down"), vec![m, "⇧", "D"]),
+                (tr("放大 / 还原当前窗格", "Zoom / Restore Current Pane"), vec![m, "⇧", "↩"]),
+                (tr("广播输入到所有窗格", "Broadcast Input to All Panes"), vec![m, "⌥", "I"]),
+                (tr("显示 / 隐藏下拉终端（全局）", "Toggle Quick Terminal (Global)"), vec!["⌃", "`"]),
+                (tr("新建独立窗口", "New Window"), vec![m, "N"]),
+                (tr("切换上一个 / 下一个标签", "Previous / Next Tab"), vec![m, "⇧", "[", " / ", "]"]),
+                (tr("切换上一个 / 下一个窗格", "Previous / Next Pane"), vec![m, "[", " / ", "]"]),
+                (tr("按方向切换窗格", "Focus Pane by Direction"), vec![m, "⌥", "←", " / ", "→", " / ", "↑", " / ", "↓"]),
+                (tr("跳到需要关注的终端", "Jump to Terminal Needing Attention"), vec![m, "⇧", "."]),
+                (tr("切换 Agent 面板", "Toggle Agent Panel"), vec![m, "⇧", "A"]),
+                (tr("发送选区 / 命令给 Agent", "Send Selection / Command to Agent"), vec![m, "⇧", "E"]),
+                (tr("锁定 / 解锁当前窗格（防止外部写入）", "Lock / Unlock Pane (Block External Writes)"), vec![m, "⇧", "L"]),
             ],
         ),
         (
-            "查找与导航",
-            &[
-                ("在回滚缓冲中查找", &[m, "F"]),
-                ("清空屏幕与回滚", &[m, "K"]),
-                ("矩形 / 列选择", &["⌥", "拖动"]),
-                ("跳转到上一条命令", &[m, "↑"]),
-                ("跳转到下一条命令", &[m, "↓"]),
+            tr("查找与导航", "Find & Navigation"),
+            vec![
+                (tr("在回滚缓冲中查找", "Find in Scrollback"), vec![m, "F"]),
+                (tr("清空屏幕与回滚", "Clear Screen & Scrollback"), vec![m, "K"]),
+                (tr("矩形 / 列选择", "Rectangular / Column Selection"), vec!["⌥", drag_key]),
+                (tr("跳转到上一条命令", "Jump to Previous Command"), vec![m, "↑"]),
+                (tr("跳转到下一条命令", "Jump to Next Command"), vec![m, "↓"]),
             ],
         ),
         (
-            "显示与设置",
-            &[
-                ("放大", &[m, "+"]),
-                ("缩小", &[m, "-"]),
-                ("实际大小", &[m, "0"]),
-                ("打开设置", &[m, ","]),
+            tr("显示与设置", "Display & Settings"),
+            vec![
+                (tr("放大", "Zoom In"), vec![m, "+"]),
+                (tr("缩小", "Zoom Out"), vec![m, "-"]),
+                (tr("实际大小", "Actual Size"), vec![m, "0"]),
+                (tr("打开设置", "Open Settings"), vec![m, ","]),
             ],
         ),
     ];
@@ -1580,7 +1602,7 @@ fn draw_shortcuts_page(
         y = draw_heading(app, frame, x, y, w, title, clip);
         let group = Rect::new(x, y, w, SETTINGS_ROW * items.len() as f32);
         frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
-        for (i, &(label, keys)) in items.iter().enumerate() {
+        for (i, (label, keys)) in items.iter().enumerate() {
             let row = Rect::new(x, y + i as f32 * SETTINGS_ROW, w, SETTINGS_ROW);
             if i > 0 {
                 draw_separator(frame, p, x, row.y, w, clip);
@@ -1649,7 +1671,13 @@ fn draw_about_page(
     );
 
     let ver_text = if app.settings.version_copied {
-        format!("版本 {}（已复制）", winc_version::VERSION)
+        if is_en() {
+            format!("Version {} (Copied)", winc_version::VERSION)
+        } else {
+            format!("版本 {}（已复制）", winc_version::VERSION)
+        }
+    } else if is_en() {
+        format!("Version {}", winc_version::VERSION)
     } else {
         format!("版本 {}", winc_version::VERSION)
     };
@@ -1686,8 +1714,11 @@ fn draw_about_page(
     let info = Rect::new(x, card_y, w, SETTINGS_ROW);
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
-    ui_text(frame, app, r0.x + SETTINGS_INSET, r0, "架构", p.text, clip);
-    let arch_label = "本地 PTY / herdr-core 双后端（复用 Winc 终端引擎与主题）";
+    ui_text(frame, app, r0.x + SETTINGS_INSET, r0, tr("架构", "Architecture"), p.text, clip);
+    let arch_label = tr(
+        "本地 PTY / herdr-core 双后端（复用 Winc 终端引擎与主题）",
+        "Local PTY / herdr-core dual backend (powered by Winc engine)",
+    );
     let aw = frame.measure(Font::ui(app.fonts.ui), arch_label);
     ui_text(
         frame,
@@ -1699,17 +1730,17 @@ fn draw_about_page(
         clip,
     );
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
-    let ai_y = draw_heading(app, frame, x, ai_y, w, "Agent 支持", clip);
+    let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);
     let ai_rows = [
-        ("Agent 面板", "⇧⌘A 切换可调宽左侧栏，筛选会话、一键批准与防外部写入锁定"),
-        ("一键发给 Agent", "⇧⌘E / 右键将选区或失败命令块直接发送给 Agent"),
-        ("窗格锁定与高亮", "⇧⌘L 锁定窗格防止外部写入，外部写入边框与角标高亮"),
-        ("状态与通知", "OSC 7501 状态条、系统通知、启发式回退与 ⇧⌘. 快捷跳转"),
-        ("多 Agent 集成", "检测 19 种 Agent 装 Skill，Claude / Codex / Antigravity 支持 Hooks"),
-        ("内置 MCP", "tinc mcp（stdio JSON-RPC 2.0），原生暴露 9 个终端控制工具"),
-        ("CLI 控制", "tinc ls / new / split / send / focus / close / tag / status"),
-        ("结构化捕获", "tinc capture --last-command（OSC 133 退出码、耗时与纯文本）"),
-        ("事件驱动等待", "tinc wait 多窗格/多标签（any|all）与 send --wait 阻塞保护"),
+        (tr("Agent 面板", "Agent Panel"), tr("⇧⌘A 切换可调宽左侧栏，筛选会话、一键批准与防外部写入锁定", "⇧⌘A resizable sidebar to filter sessions, approve, and lock panes")),
+        (tr("一键发给 Agent", "Send to Agent"), tr("⇧⌘E / 右键将选区或失败命令块直接发送给 Agent", "⇧⌘E / right-click to send selection or failed block to Agent")),
+        (tr("窗格锁定与高亮", "Pane Lock & Flash"), tr("⇧⌘L 锁定窗格防止外部写入，外部写入边框与角标高亮", "⇧⌘L blocks external writes; highlights external write activity")),
+        (tr("状态与通知", "Status & Alerts"), tr("OSC 7501 状态条、系统通知、启发式回退与 ⇧⌘. 快捷跳转", "OSC 7501 status bar, notifications, heuristics & ⇧⌘. jump")),
+        (tr("多 Agent 集成", "Multi-Agent Setup"), tr("检测 19 种 Agent 装 Skill，Claude / Codex / Antigravity 支持 Hooks", "Detects 19 Agents for Skills; Hooks for Claude / Codex / Antigravity")),
+        (tr("内置 MCP", "Built-in MCP"), tr("tinc mcp（stdio JSON-RPC 2.0），原生暴露 9 个终端控制工具", "tinc mcp (stdio JSON-RPC 2.0) exposing 9 terminal tools")),
+        (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close / tag / status"),
+        (tr("结构化捕获", "Structured Capture"), tr("tinc capture --last-command（OSC 133 退出码、耗时与纯文本）", "tinc capture --last-command (OSC 133 exit code, duration & text)")),
+        (tr("事件驱动等待", "Event-Driven Wait"), tr("tinc wait 多窗格/多标签（any|all）与 send --wait 阻塞保护", "tinc wait across panes/tags (any|all) & send --wait protection")),
     ];
     let ai_group = Rect::new(x, ai_y, w, SETTINGS_ROW * ai_rows.len() as f32);
     frame.rect_clipped(ai_group, RADIUS_CARD, p.group_bg, clip);
@@ -1732,13 +1763,13 @@ fn draw_about_page(
     }
 
     let feat_y = ai_group.bottom() + SETTINGS_GROUP_GAP;
-    let feat_y = draw_heading(app, frame, x, feat_y, w, "终端特性", clip);
+    let feat_y = draw_heading(app, frame, x, feat_y, w, tr("终端特性", "Terminal Features"), clip);
     let feat_rows = [
-        ("Herdr 集成", "可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH"),
-        ("标签与会话", "支持固定标签、拖拽排序与多窗口会话自动恢复"),
-        ("图像与文件粘贴", "⌘V 粘贴截图自动落盘，SSH 下自动上传文件/截图并填入远端路径"),
-        ("文件与预览", "⌘+点击路径打开或跳行，tinc preview 调起系统看图"),
-        ("交互体验", "命令行单击移动光标、捏合与滚轮缩放、全局下拉终端"),
+        (tr("Herdr 集成", "Herdr Integration"), tr("可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH", "Optional herdr-core backend for persistence, sync & remote SSH")),
+        (tr("标签与会话", "Tabs & Sessions"), tr("支持固定标签、拖拽排序与多窗口会话自动恢复", "Pinned tabs, drag reordering & multi-window session restore")),
+        (tr("图像与文件粘贴", "Image & File Paste"), tr("⌘V 粘贴截图自动落盘，SSH 下自动上传文件/截图并填入远端路径", "⌘V saves screenshots; auto-uploads files/images over SSH")),
+        (tr("文件与预览", "Files & Preview"), tr("⌘+点击路径打开或跳行，tinc preview 调起系统看图", "⌘+Click paths to open/jump; tinc preview opens system viewer")),
+        (tr("交互体验", "Ergonomics"), tr("命令行单击移动光标、捏合与滚轮缩放、全局下拉终端", "Click-to-move cursor, pinch/wheel zoom & global Quick Terminal")),
     ];
     let feat_group = Rect::new(x, feat_y, w, SETTINGS_ROW * feat_rows.len() as f32);
     frame.rect_clipped(feat_group, RADIUS_CARD, p.group_bg, clip);
@@ -2085,7 +2116,7 @@ fn draw_search_results(
 
     if !drew_any {
         let row = Rect::new(x + SETTINGS_INSET, y, w - SETTINGS_INSET, SETTINGS_ROW);
-        ui_text(frame, app, row.x, row, "未找到匹配的设置", p.text_muted, clip);
+        ui_text(frame, app, row.x, row, tr("未找到匹配的设置", "No matching settings found"), p.text_muted, clip);
         return row.bottom();
     }
     y

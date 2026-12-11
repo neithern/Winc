@@ -157,7 +157,12 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             }
             if let Some(raw_dir) = get_str("direction") {
                 let Some(dir) = SplitDirection::parse(raw_dir) else {
-                    return tool_result(&format!("不支持的拆分方向：{raw_dir}（可选 h|v）"), true);
+                    let msg = if crate::i18n::is_en() {
+                        format!("Unsupported split direction: {raw_dir} (expected h|v)")
+                    } else {
+                        format!("不支持的拆分方向：{raw_dir}（可选 h|v）")
+                    };
+                    return tool_result(&msg, true);
                 };
                 let d = match dir {
                     SplitDirection::Horizontal => "h",
@@ -179,7 +184,10 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
         }
         "tinc_send" => {
             let Some(text) = get_str("text") else {
-                return tool_result("缺少必填参数 text", true);
+                return tool_result(
+                    crate::i18n::tr("缺少必填参数 text", "Missing required parameter: text"),
+                    true,
+                );
             };
             let mut pane = get_u16("pane");
             let tag = get_str("tag");
@@ -190,10 +198,12 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             let timeout_ms = get_u64("timeout_ms");
             let wait = if let Some(raw_w) = get_str("wait") {
                 let Some(cond) = WaitCondition::parse(raw_w) else {
-                    return tool_result(
-                        &format!("不支持的 wait 条件：{raw_w}（可选 done|blocked|error|idle|any）"),
-                        true,
-                    );
+                    let msg = if crate::i18n::is_en() {
+                        format!("Unsupported wait condition: {raw_w} (expected done|blocked|error|idle|any)")
+                    } else {
+                        format!("不支持的 wait 条件：{raw_w}（可选 done|blocked|error|idle|any）")
+                    };
+                    return tool_result(&msg, true);
                 };
                 Some(cond)
             } else {
@@ -248,12 +258,12 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             }
             let until = if let Some(raw_u) = get_str("until") {
                 let Some(cond) = WaitCondition::parse(raw_u) else {
-                    return tool_result(
-                        &format!(
-                            "不支持的 until 条件：{raw_u}（可选 done|blocked|error|idle|any）"
-                        ),
-                        true,
-                    );
+                    let msg = if crate::i18n::is_en() {
+                        format!("Unsupported until condition: {raw_u} (expected done|blocked|error|idle|any)")
+                    } else {
+                        format!("不支持的 until 条件：{raw_u}（可选 done|blocked|error|idle|any）")
+                    };
+                    return tool_result(&msg, true);
                 };
                 cond
             } else {
@@ -261,7 +271,12 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             };
             let mode = if let Some(raw_m) = get_str("mode") {
                 let Some(m) = WaitMode::parse(raw_m) else {
-                    return tool_result(&format!("不支持的 mode：{raw_m}（可选 any|all）"), true);
+                    let msg = if crate::i18n::is_en() {
+                        format!("Unsupported mode: {raw_m} (expected any|all)")
+                    } else {
+                        format!("不支持的 mode：{raw_m}（可选 any|all）")
+                    };
+                    return tool_result(&msg, true);
                 };
                 Some(m)
             } else {
@@ -327,7 +342,10 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
                 pane = default_pane();
             }
             if pane.is_none() && tag.is_none() {
-                return tool_result("请提供 pane 或 tag 参数", true);
+                return tool_result(
+                    crate::i18n::tr("请提供 pane 或 tag 参数", "Please provide a pane or tag parameter"),
+                    true,
+                );
             }
             let mut p = String::from(r#"{"op":"focus""#);
             if let Some(id) = pane {
@@ -365,7 +383,14 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             p.push('}');
             (p, None)
         }
-        other => return tool_result(&format!("未知工具：{other}"), true),
+        other => {
+            let msg = if crate::i18n::is_en() {
+                format!("Unknown tool: {other}")
+            } else {
+                format!("未知工具：{other}")
+            };
+            return tool_result(&msg, true);
+        }
     };
 
     let resp = match timeout {
@@ -377,7 +402,14 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             let is_err = !body.contains(r#""ok":true"#);
             tool_result(&body, is_err)
         }
-        Err(err) => tool_result(&format!("连接 Tinc IPC 失败：{err}"), true),
+        Err(err) => {
+            let msg = if crate::i18n::is_en() {
+                format!("Failed to connect to Tinc IPC: {err}")
+            } else {
+                format!("连接 Tinc IPC 失败：{err}")
+            };
+            tool_result(&msg, true)
+        }
     }
 }
 

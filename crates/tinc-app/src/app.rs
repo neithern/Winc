@@ -755,7 +755,11 @@ impl TincApp {
                 self.renderer = Some(renderer);
             }
             Err(err) => {
-                self.error = Some(format!("渲染器初始化失败：{err}"));
+                self.error = Some(if crate::i18n::is_en() {
+                    format!("Failed to initialize renderer: {err}")
+                } else {
+                    format!("渲染器初始化失败：{err}")
+                });
             }
         }
         self.window = Some(window.clone());
@@ -940,13 +944,17 @@ impl TincApp {
     /// 按当前配置重新加载字体系统（有渲染器时就地更新，共用字体的窗口同步生效）。
     fn apply_fonts(&mut self) -> Result<(), String> {
         let fonts = build_font_set(&self.config);
+        let err_msg = |err| {
+            if crate::i18n::is_en() {
+                format!("Failed to load fonts: {err}")
+            } else {
+                format!("加载字体失败：{err}")
+            }
+        };
         match &mut self.renderer {
-            Some(renderer) => renderer
-                .set_fonts(&fonts)
-                .map_err(|err| format!("加载字体失败：{err}"))?,
+            Some(renderer) => renderer.set_fonts(&fonts).map_err(err_msg)?,
             None => {
-                self.font_system =
-                    FontSystem::new(&fonts).map_err(|err| format!("加载字体失败：{err}"))?;
+                self.font_system = FontSystem::new(&fonts).map_err(err_msg)?;
             }
         }
         Ok(())
@@ -962,6 +970,7 @@ impl TincApp {
             || self.config.editor_font_weight != config.editor_font_weight;
         let turned_off_restore_output = self.config.terminal_restore_output != Some(false)
             && config.terminal_restore_output == Some(false);
+        crate::i18n::apply_choice(config.language);
         self.config = config;
         if turned_off_restore_output {
             self.stop_terminal_outputs();

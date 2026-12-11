@@ -4,6 +4,7 @@
 //! 命令块色带、折叠行胶囊、命令结果与耗时、吸顶命令行与阴影、退出提示与重启按钮、查找条（含 `Aa`/`ab`/`.*`
 //! 开关与滚动条匹配刻度）、OSC 8 与纯文本网址 `⌘+悬停` 多行下划线与悬浮卡片、光标与输入法组字。
 
+use crate::i18n::{is_en, tr};
 /// 直接零拷贝挂载 `winc-app` 的 Powerline 符号矢量绘制模块。
 #[path = "../../../winc-app/src/view/terminal/powerline.rs"]
 mod powerline;
@@ -74,7 +75,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let split = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(split.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let zoomed_pill = app.active_tab_zoomed().map(|(cur, total)| {
-        let text = format!("放大 {cur}/{total}");
+        let text = if is_en() { format!("Zoom {cur}/{total}") } else { format!("放大 {cur}/{total}") };
         let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
         let rect = Rect::new(connect.x - TAB_GAP - pw, button_y, pw, BUTTON);
@@ -82,7 +83,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     });
     let after_zoom = zoomed_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
-        let text = format!("广播 {total}");
+        let text = if is_en() { format!("Broadcast {total}") } else { format!("广播 {total}") };
         let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
         let rect = Rect::new(after_zoom - TAB_GAP - pw, button_y, pw, BUTTON);
@@ -90,7 +91,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     });
     let after_broadcast = broadcast_pill.as_ref().map_or(after_zoom, |(r, _)| r.x);
     let lock_pill = app.active_pane_locked().then(|| {
-        let text = "已锁定";
+        let text = tr("已锁定", "Locked");
         let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
         let pw = (tw + 14.0).ceil();
         let rect = Rect::new(after_broadcast - TAB_GAP - pw, button_y, pw, BUTTON);
@@ -543,7 +544,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
             };
             let badge_h = 20.0;
             if flash_alpha > 0.01 {
-                let text = "Agent 写入";
+                let text = tr("Agent 写入", "Agent Write");
                 let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
                 let bw = (tw + 14.0).ceil();
                 let badge = Rect::new(badge_right - bw, badge_y, bw, badge_h);
@@ -560,7 +561,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
                 badge_right = badge.x - 6.0;
             }
             if locked {
-                let text = "已锁定";
+                let text = tr("已锁定", "Locked");
                 let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
                 let bw = (tw + 14.0).ceil();
                 let badge = Rect::new(badge_right - bw, badge_y, bw, badge_h);
@@ -848,7 +849,7 @@ fn draw_fold(
         (p.hover, p.text_muted)
     };
     let count = group_digits(hidden);
-    let parts = ["⋯", count.as_str(), "行"];
+    let parts = ["⋯", count.as_str(), tr("行", "lines")];
     let gaps = [6.0, 3.0, 0.0];
     let widths = parts.map(|part| frame.measure(Font::ui(app.fonts.ui), part));
     let pad = 8.0;
@@ -983,16 +984,16 @@ fn draw_end_notice(
 ) -> Option<Rect> {
     let p = &*app.palette;
     let (note, color) = if app.crashed {
-        ("终端辅助进程已退出".to_owned(), p.error)
+        (tr("终端辅助进程已退出", "Terminal helper exited").to_owned(), p.error)
     } else {
         match tab.ended? {
-            TabEnd::Exited(code) => (format!("进程已退出（退出码 {code}）"), p.text_dim),
-            TabEnd::Disconnected => ("终端连接已断开".to_owned(), p.error),
+            TabEnd::Exited(code) => (if is_en() { format!("Process exited (code {code})") } else { format!("进程已退出（退出码 {code}）") }, p.text_dim),
+            TabEnd::Disconnected => (tr("终端连接已断开", "Terminal disconnected").to_owned(), p.error),
         }
     };
     frame.surface_clipped(row, 0.0, p.editor_bg, clip);
     ui_text(frame, app, row.x, row, &note, color, clip);
-    let label = "重新启动";
+    let label = tr("重新启动", "Restart");
     let note_w = frame.measure(Font::ui(app.fonts.ui), &note);
     let label_w = frame.measure(Font::ui(app.fonts.ui), label);
     let button = Rect::new(
@@ -1128,9 +1129,9 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
         find.current,
     ) {
         (true, ..) => String::new(),
-        _ if find.invalid => "正则无效".to_owned(),
-        (false, 0, _) if !find.loaded => "查找中…".to_owned(),
-        (false, 0, _) => "无结果".to_owned(),
+        _ if find.invalid => tr("正则无效", "Invalid regex").to_owned(),
+        (false, 0, _) if !find.loaded => tr("查找中…", "Searching…").to_owned(),
+        (false, 0, _) => tr("无结果", "No results").to_owned(),
         (false, n, Some(i)) => format!("{}/{n}", i + 1),
         (false, n, None) => format!("{n}"),
     };
@@ -1150,7 +1151,7 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     };
     let left = bar.x + 12.0;
     let field_rect = Rect::new(left, bar.y, (text_right - left).max(0.0), bar.h);
-    let caret = draw_bar_field(app, frame, field_rect, &mut find.field, "查找", focused);
+    let caret = draw_bar_field(app, frame, field_rect, &mut find.field, tr("查找", "Find"), focused);
     if focused && caret.is_some() {
         app.ime_cursor = caret;
     }
@@ -1219,9 +1220,9 @@ fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
     let (size, small) = (app.fonts.ui, app.fonts.ui_small);
 
     let raw_title = if up.file_count > 1 {
-        format!("正在上传到 {} ({}/{})", up.host, up.file_index + 1, up.file_count)
+        if is_en() { format!("Uploading to {} ({}/{})", up.host, up.file_index + 1, up.file_count) } else { format!("正在上传到 {} ({}/{})", up.host, up.file_index + 1, up.file_count) }
     } else {
-        format!("正在上传到 {}", up.host)
+        if is_en() { format!("Uploading to {}", up.host) } else { format!("正在上传到 {}", up.host) }
     };
     let pct = if up.total > 0 {
         ((up.sent as f64 / up.total as f64) * 100.0).clamp(0.0, 100.0) as u32
@@ -1320,8 +1321,8 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         }
         _ => (err.as_str(), None),
     };
-    let is_success = err.starts_with("已上传至") || err.starts_with("剪贴板图片已保存");
-    let is_warning = err.contains("已回退") || err.contains("等待");
+    let is_success = err.starts_with("已上传至") || err.starts_with("剪贴板图片已保存") || err.starts_with("Uploaded to") || err.starts_with("Clipboard image saved");
+    let is_warning = err.contains("已回退") || err.contains("等待") || err.contains("Fell back") || err.contains("Waiting");
 
     let close_w = BUTTON_SMALL + 6.0;
     let pad = NOTICE_TEXT_X + 16.0;

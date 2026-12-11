@@ -124,7 +124,11 @@ pub(crate) fn prune_in_background(dir: PathBuf, keep: HashSet<String>) {
         .name("tinc-terminal-outputs".to_owned())
         .spawn(move || prune_dir(&dir, &keep));
     if let Err(error) = spawned {
-        eprintln!("tinc: 无法清理终端输出：{error}");
+        if crate::i18n::is_en() {
+            eprintln!("tinc: failed to prune terminal outputs: {error}");
+        } else {
+            eprintln!("tinc: 无法清理终端输出：{error}");
+        }
     }
 }
 

@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::i18n::{is_en, tr};
 use crate::ipc::json_string;
 
 /// 支持自动集成的 AI Coding Agent 类型。
@@ -269,11 +270,11 @@ impl AgentStatus {
     /// 返回面向设置页展示的简短中文状态文案。
     pub fn summary(self) -> &'static str {
         match (self.supports_hooks, self.hooks_installed, self.skill_installed) {
-            (true, true, true) => "已配置 Hooks & Skill",
-            (true, true, false) => "已配置 Hooks（未装 Skill）",
-            (true, false, true) => "已安装 Skill（未配 Hooks）",
-            (false, _, true) => "已安装 Skill",
-            _ => "未配置",
+            (true, true, true) => tr("已配置 Hooks & Skill", "Hooks & Skill configured"),
+            (true, true, false) => tr("已配置 Hooks（未装 Skill）", "Hooks configured (Skill missing)"),
+            (true, false, true) => tr("已安装 Skill（未配 Hooks）", "Skill installed (Hooks missing)"),
+            (false, _, true) => tr("已安装 Skill", "Skill installed"),
+            _ => tr("未配置", "Not configured"),
         }
     }
 }
@@ -281,7 +282,7 @@ impl AgentStatus {
 fn home_dir() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
-        .ok_or_else(|| "未找到 HOME 环境变量".to_owned())
+        .ok_or_else(|| tr("未找到 HOME 环境变量", "HOME environment variable not set").to_owned())
 }
 
 /// 构造可执行文件搜索目录列表：合并当前 `PATH` 与 macOS GUI 进程默认缺失的常用安装目录。
@@ -469,17 +470,17 @@ pub fn install_skill(kind: AgentKind) -> Result<String, String> {
     let home = home_dir()?;
     let target = skill_path(&home, kind);
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| if is_en() { format!("Failed to create directory: {e}") } else { format!("创建目录失败：{e}") })?;
     }
-    std::fs::write(&target, SKILL_MD).map_err(|e| format!("写入 Skill 失败：{e}"))?;
-    Ok(format!("已安装 {} Skill：{}", kind.display_name(), target.display()))
+    std::fs::write(&target, SKILL_MD).map_err(|e| if is_en() { format!("Failed to write Skill: {e}") } else { format!("写入 Skill 失败：{e}") })?;
+    Ok(if is_en() { format!("Installed {} Skill: {}", kind.display_name(), target.display()) } else { format!("已安装 {} Skill：{}", kind.display_name(), target.display()) })
 }
 
 /// 生成指定 Agent 的 Hooks / Notify 配置片段（不修改文件）。
 pub fn hooks_snippet(kind: AgentKind) -> Result<(PathBuf, String), String> {
     let home = home_dir()?;
     let Some((script_path, _, _)) = hook_paths(&home, kind) else {
-        return Err(format!("{} 暂无需 Hooks 桥接脚本，请直接安装 Skill", kind.display_name()));
+        return Err(if is_en() { format!("{} does not need a Hooks bridge script; install Skill directly", kind.display_name()) } else { format!("{} 暂无需 Hooks 桥接脚本，请直接安装 Skill", kind.display_name()) });
     };
     let script_str = script_path.to_string_lossy();
     let snippet = match kind {
@@ -495,18 +496,18 @@ pub fn hooks_snippet(kind: AgentKind) -> Result<(PathBuf, String), String> {
 pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
     let home = home_dir()?;
     let Some((script_path, config_path, marker)) = hook_paths(&home, kind) else {
-        return Err(format!("{} 暂无需 Hooks 桥接脚本", kind.display_name()));
+        return Err(if is_en() { format!("{} does not need a Hooks bridge script", kind.display_name()) } else { format!("{} 暂无需 Hooks 桥接脚本", kind.display_name()) });
     };
     if let Some(parent) = script_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| if is_en() { format!("Failed to create directory: {e}") } else { format!("创建目录失败：{e}") })?;
     }
     let script_body = match kind {
         AgentKind::Claude => CLAUDE_OSC7501_SH,
         AgentKind::Codex => CODEX_OSC7501_SH,
         AgentKind::Agy => AGY_OSC7501_SH,
-        _ => return Err("不支持的 Agent".to_owned()),
+        _ => return Err(tr("不支持的 Agent", "Unsupported Agent").to_owned()),
     };
-    std::fs::write(&script_path, script_body).map_err(|e| format!("写入桥接脚本失败：{e}"))?;
+    std::fs::write(&script_path, script_body).map_err(|e| if is_en() { format!("Failed to write bridge script: {e}") } else { format!("写入桥接脚本失败：{e}") })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -514,7 +515,7 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
     }
 
     if let Some(parent) = config_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("创建配置目录失败：{e}"))?;
+        std::fs::create_dir_all(parent).map_err(|e| if is_en() { format!("Failed to create config directory: {e}") } else { format!("创建配置目录失败：{e}") })?;
     }
 
     let script_str = script_path.to_string_lossy().into_owned();
@@ -555,18 +556,34 @@ fn merge_json_hooks(
     match std::fs::read_to_string(settings_path) {
         Ok(existing) => {
             if existing.contains(marker) {
-                return Ok(format!(
-                    "已更新桥接脚本：{}（{} 中已存在 Tinc Hooks 配置）",
-                    script_path.display(),
-                    settings_path.display()
-                ));
+                return Ok(if is_en() {
+                    format!(
+                        "Updated bridge script: {} (Tinc Hooks already present in {})",
+                        script_path.display(),
+                        settings_path.display()
+                    )
+                } else {
+                    format!(
+                        "已更新桥接脚本：{}（{} 中已存在 Tinc Hooks 配置）",
+                        script_path.display(),
+                        settings_path.display()
+                    )
+                });
             }
             if existing.contains("\"hooks\"") {
-                return Ok(format!(
-                    "已写入桥接脚本：{}。检测到 {} 已有自定义 hooks 字段，为避免覆盖请手动合并：\n\n{snippet}",
-                    script_path.display(),
-                    settings_path.display()
-                ));
+                return Ok(if is_en() {
+                    format!(
+                        "Wrote bridge script: {}. Custom hooks detected in {}; please merge manually to avoid overwriting:\n\n{snippet}",
+                        script_path.display(),
+                        settings_path.display()
+                    )
+                } else {
+                    format!(
+                        "已写入桥接脚本：{}。检测到 {} 已有自定义 hooks 字段，为避免覆盖请手动合并：\n\n{snippet}",
+                        script_path.display(),
+                        settings_path.display()
+                    )
+                });
             }
             let trimmed = existing.trim_end();
             if let Some(prefix) = trimmed.strip_suffix('}') {
@@ -578,28 +595,62 @@ fn merge_json_hooks(
                     .and_then(|s| s.strip_suffix('}'))
                     .unwrap_or("");
                 let merged = format!("{prefix_trim}{sep}{hooks_inner}}}\n");
-                std::fs::write(settings_path, merged)
-                    .map_err(|e| format!("写入 {} 失败：{e}", settings_path.display()))?;
-                return Ok(format!(
-                    "已安装桥接脚本 {} 并更新 {}",
+                std::fs::write(settings_path, merged).map_err(|e| {
+                    if is_en() {
+                        format!("Failed to write {}: {e}", settings_path.display())
+                    } else {
+                        format!("写入 {} 失败：{e}", settings_path.display())
+                    }
+                })?;
+                return Ok(if is_en() {
+                    format!(
+                        "Installed bridge script {} and updated {}",
+                        script_path.display(),
+                        settings_path.display()
+                    )
+                } else {
+                    format!(
+                        "已安装桥接脚本 {} 并更新 {}",
+                        script_path.display(),
+                        settings_path.display()
+                    )
+                });
+            }
+            Ok(if is_en() {
+                format!(
+                    "Wrote bridge script: {}. Please add the following config to {} manually:\n\n{snippet}",
                     script_path.display(),
                     settings_path.display()
-                ));
-            }
-            Ok(format!(
-                "已写入桥接脚本：{}。请将以下配置手动加入 {}：\n\n{snippet}",
-                script_path.display(),
-                settings_path.display()
-            ))
+                )
+            } else {
+                format!(
+                    "已写入桥接脚本：{}。请将以下配置手动加入 {}：\n\n{snippet}",
+                    script_path.display(),
+                    settings_path.display()
+                )
+            })
         }
         Err(_) => {
-            std::fs::write(settings_path, format!("{snippet}\n"))
-                .map_err(|e| format!("创建 {} 失败：{e}", settings_path.display()))?;
-            Ok(format!(
-                "已安装桥接脚本 {} 并创建 {}",
-                script_path.display(),
-                settings_path.display()
-            ))
+            std::fs::write(settings_path, format!("{snippet}\n")).map_err(|e| {
+                if is_en() {
+                    format!("Failed to create {}: {e}", settings_path.display())
+                } else {
+                    format!("创建 {} 失败：{e}", settings_path.display())
+                }
+            })?;
+            Ok(if is_en() {
+                format!(
+                    "Installed bridge script {} and created {}",
+                    script_path.display(),
+                    settings_path.display()
+                )
+            } else {
+                format!(
+                    "已安装桥接脚本 {} 并创建 {}",
+                    script_path.display(),
+                    settings_path.display()
+                )
+            })
         }
     }
 }
@@ -613,22 +664,38 @@ fn merge_codex_toml(
     match std::fs::read_to_string(config_path) {
         Ok(existing) => {
             if existing.contains(marker) {
-                return Ok(format!(
-                    "已更新桥接脚本：{}（{} 中已存在 Tinc notify 配置）",
-                    script_path.display(),
-                    config_path.display()
-                ));
+                return Ok(if is_en() {
+                    format!(
+                        "Updated bridge script: {} (Tinc notify already present in {})",
+                        script_path.display(),
+                        config_path.display()
+                    )
+                } else {
+                    format!(
+                        "已更新桥接脚本：{}（{} 中已存在 Tinc notify 配置）",
+                        script_path.display(),
+                        config_path.display()
+                    )
+                });
             }
             let has_notify = existing.lines().any(|line| {
                 let t = line.trim_start();
                 !t.starts_with('#') && (t.starts_with("notify ") || t.starts_with("notify="))
             });
             if has_notify {
-                return Ok(format!(
-                    "已写入桥接脚本：{}。检测到 {} 已有 notify 配置，为避免覆盖请手动合并：\n\n{snippet}",
-                    script_path.display(),
-                    config_path.display()
-                ));
+                return Ok(if is_en() {
+                    format!(
+                        "Wrote bridge script: {}. Existing notify config detected in {}; please merge manually:\n\n{snippet}",
+                        script_path.display(),
+                        config_path.display()
+                    )
+                } else {
+                    format!(
+                        "已写入桥接脚本：{}。检测到 {} 已有 notify 配置，为避免覆盖请手动合并：\n\n{snippet}",
+                        script_path.display(),
+                        config_path.display()
+                    )
+                });
             }
             // TOML 顶层键需放在首个 `[section]` 之前，否则会落入最后一个 section。
             let merged = if let Some(sec_pos) = existing.find("\n[") {
@@ -644,22 +711,48 @@ fn merge_codex_toml(
                 };
                 format!("{existing}{sep}{snippet}\n")
             };
-            std::fs::write(config_path, merged)
-                .map_err(|e| format!("写入 {} 失败：{e}", config_path.display()))?;
-            Ok(format!(
-                "已安装桥接脚本 {} 并更新 {}",
-                script_path.display(),
-                config_path.display()
-            ))
+            std::fs::write(config_path, merged).map_err(|e| {
+                if is_en() {
+                    format!("Failed to write {}: {e}", config_path.display())
+                } else {
+                    format!("写入 {} 失败：{e}", config_path.display())
+                }
+            })?;
+            Ok(if is_en() {
+                format!(
+                    "Installed bridge script {} and updated {}",
+                    script_path.display(),
+                    config_path.display()
+                )
+            } else {
+                format!(
+                    "已安装桥接脚本 {} 并更新 {}",
+                    script_path.display(),
+                    config_path.display()
+                )
+            })
         }
         Err(_) => {
-            std::fs::write(config_path, format!("{snippet}\n"))
-                .map_err(|e| format!("创建 {} 失败：{e}", config_path.display()))?;
-            Ok(format!(
-                "已安装桥接脚本 {} 并创建 {}",
-                script_path.display(),
-                config_path.display()
-            ))
+            std::fs::write(config_path, format!("{snippet}\n")).map_err(|e| {
+                if is_en() {
+                    format!("Failed to create {}: {e}", config_path.display())
+                } else {
+                    format!("创建 {} 失败：{e}", config_path.display())
+                }
+            })?;
+            Ok(if is_en() {
+                format!(
+                    "Installed bridge script {} and created {}",
+                    script_path.display(),
+                    config_path.display()
+                )
+            } else {
+                format!(
+                    "已安装桥接脚本 {} 并创建 {}",
+                    script_path.display(),
+                    config_path.display()
+                )
+            })
         }
     }
 }
@@ -678,8 +771,27 @@ pub fn mcp_json_snippet() -> &'static str {
 
 /// 返回涵盖 Claude Code、Antigravity、Codex 的完整 MCP 接入说明。
 pub fn mcp_full_config_doc() -> String {
-    format!(
-        "\
+    if is_en() {
+        format!(
+            "\
+# Tinc Built-in MCP Server (stdio JSON-RPC 2.0)
+# Prerequisite: install `tinc` to PATH via Settings -> Integrations -> Install tinc command (or use its absolute path)
+
+## 1. Claude Code (one-line CLI setup)
+claude mcp add tinc -- tinc mcp
+
+## 2. Claude Code / Antigravity / Cursor (JSON config)
+{}
+
+## 3. Codex CLI (~/.codex/config.toml)
+[mcp_servers.tinc]
+command = \"tinc\"
+args = [\"mcp\"]",
+            mcp_json_snippet()
+        )
+    } else {
+        format!(
+            "\
 # Tinc 内置 MCP Server（stdio JSON-RPC 2.0）
 # 前提：已通过「设置 → 集成 → 安装 tinc 命令」将 tinc 安装到 PATH（或使用绝对路径）
 
@@ -693,8 +805,9 @@ claude mcp add tinc -- tinc mcp
 [mcp_servers.tinc]
 command = \"tinc\"
 args = [\"mcp\"]",
-        mcp_json_snippet()
-    )
+            mcp_json_snippet()
+        )
+    }
 }
 
 fn claude_hooks_json(script: &str) -> String {

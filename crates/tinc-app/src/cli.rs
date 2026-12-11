@@ -42,7 +42,7 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
     }
 }
 
-pub(crate) const HELP_TEXT: &str = "\
+const HELP_TEXT_ZH: &str = "\
 Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
 
 用法:
@@ -77,14 +77,53 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
 环境变量（在 Tinc 终端内自动注入）:
   TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE";
 
+const HELP_TEXT_EN: &str = "\
+Tinc standalone terminal CLI (for AI Coding Agents & automation scripts)
+
+Usage:
+  tinc                                Launch Tinc GUI
+  tinc --version | -v                 Show Tinc version
+  tinc --help | -h                    Show this help message
+  tinc ls [--json]                    List all windows, tabs, and panes (with tag, OSC 7501 status, and detected agent)
+  tinc new [--cwd <dir>] [--cmd <c>] [--tag <name>]
+                                      Open a new terminal tab (with optional semantic tag)
+  tinc split [--pane <id> | --target-tag <t>] [--direction h|v] [--cwd <dir>] [--cmd <c>] [--tag <name>]
+                                      Split the target or active pane (default h side-by-side, optional v top-bottom & tag)
+  tinc send [--pane <id> | --tag <t>] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
+                                      Send input to a pane (optional atomic wait; refuses if pane is blocked)
+  tinc wait [--pane <id> | --panes <id,id> | --tag <t> | --tags <t,t>] [--mode any|all] [--until done|blocked|error|idle|any] [--timeout <ms>]
+                                      Event-driven wait for one or more panes to reach a status or finish a command
+  tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--json]
+                                      Capture recent pane output, or structured OSC 133 last command output
+  tinc focus [--pane <id> | --tag <t>]
+                                      Switch to and focus the specified pane
+  tinc close [--pane <id> | --tag <t>]
+                                      Close the target or active pane programmatically without confirmation
+  tinc tag [--pane <id>] (<name> | --clear)
+                                      Set or clear the semantic tag on a pane
+  tinc mcp [--print-config]           Start built-in stdio MCP Server, or print client config snippet
+  tinc preview <file...>              Open local images with system default viewer (supports - from stdin)
+  tinc status [--pane <id>] [--json]  Inspect OSC 7501 program status of panes
+  tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy]
+                                      Generate or install Agent Hooks/Notify -> OSC 7501 bridge scripts
+  tinc skill [--install-<agent> | --install-all]
+                                      Print or install Agent Skill docs (claude/codex/agy/opencode/copilot/cursor/qwen/kimi/aider/goose/amp/crush/droid/cline/kiro/openhands/dsh/pi/pig)
+
+Environment variables (auto-injected inside Tinc terminals):
+  TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE";
+
+pub(crate) fn help_text() -> &'static str {
+    crate::i18n::tr(HELP_TEXT_ZH, HELP_TEXT_EN)
+}
+
 fn print_help() {
-    println!("{HELP_TEXT}");
+    println!("{}", help_text());
 }
 
 /// 生成新版本首次启动时写入终端的欢迎帮助字节流（使用 `\r\n` 换行）。
 pub(crate) fn welcome_help_replay() -> Vec<u8> {
     let mut out = format!("\x1b[1mTinc v{}\x1b[0m\r\n\r\n", winc_version::VERSION);
-    for line in HELP_TEXT.lines() {
+    for line in help_text().lines() {
         out.push_str(line);
         out.push_str("\r\n");
     }
@@ -204,11 +243,21 @@ fn cmd_split(args: &[String]) -> ExitCode {
             }
             "--direction" | "-d" => {
                 let Some(val) = args.get(i + 1) else {
-                    eprintln!("tinc split: --direction 需要指定方向（h|v）");
+                    eprintln!(
+                        "{}",
+                        crate::i18n::tr(
+                            "tinc split: --direction 需要指定方向（h|v）",
+                            "tinc split: --direction requires a value (h|v)",
+                        )
+                    );
                     return ExitCode::FAILURE;
                 };
                 let Some(dir) = SplitDirection::parse(val) else {
-                    eprintln!("tinc split: 不支持的拆分方向 `{val}`（可选：h|v）");
+                    if crate::i18n::is_en() {
+                        eprintln!("tinc split: unsupported split direction `{val}` (expected: h|v)");
+                    } else {
+                        eprintln!("tinc split: 不支持的拆分方向 `{val}`（可选：h|v）");
+                    }
                     return ExitCode::FAILURE;
                 };
                 direction = Some(dir);
@@ -374,14 +423,24 @@ fn cmd_wait(args: &[String]) -> ExitCode {
             }
             "--panes" => {
                 let Some(val) = args.get(i + 1) else {
-                    eprintln!("tinc wait: --panes 需要逗号分隔的窗格编号（如 1,2,3）");
+                    eprintln!(
+                        "{}",
+                        crate::i18n::tr(
+                            "tinc wait: --panes 需要逗号分隔的窗格编号（如 1,2,3）",
+                            "tinc wait: --panes requires comma-separated pane IDs (e.g. 1,2,3)",
+                        )
+                    );
                     return ExitCode::FAILURE;
                 };
                 for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
                     match part.parse::<u16>() {
                         Ok(id) => panes.push(id),
                         Err(_) => {
-                            eprintln!("tinc wait: 无效的窗格编号 `{part}`");
+                            if crate::i18n::is_en() {
+                                eprintln!("tinc wait: invalid pane ID `{part}`");
+                            } else {
+                                eprintln!("tinc wait: 无效的窗格编号 `{part}`");
+                            }
                             return ExitCode::FAILURE;
                         }
                     }
@@ -394,7 +453,13 @@ fn cmd_wait(args: &[String]) -> ExitCode {
             }
             "--tags" => {
                 let Some(val) = args.get(i + 1) else {
-                    eprintln!("tinc wait: --tags 需要逗号分隔的标签名（如 build,test）");
+                    eprintln!(
+                        "{}",
+                        crate::i18n::tr(
+                            "tinc wait: --tags 需要逗号分隔的标签名（如 build,test）",
+                            "tinc wait: --tags requires comma-separated tag names (e.g. build,test)",
+                        )
+                    );
                     return ExitCode::FAILURE;
                 };
                 for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
@@ -404,11 +469,21 @@ fn cmd_wait(args: &[String]) -> ExitCode {
             }
             "--mode" => {
                 let Some(val) = args.get(i + 1) else {
-                    eprintln!("tinc wait: --mode 需要指定模式（any|all）");
+                    eprintln!(
+                        "{}",
+                        crate::i18n::tr(
+                            "tinc wait: --mode 需要指定模式（any|all）",
+                            "tinc wait: --mode requires a value (any|all)",
+                        )
+                    );
                     return ExitCode::FAILURE;
                 };
                 let Some(m) = WaitMode::parse(val) else {
-                    eprintln!("tinc wait: 不支持的等待模式 `{val}`（可选：any|all）");
+                    if crate::i18n::is_en() {
+                        eprintln!("tinc wait: unsupported wait mode `{val}` (expected: any|all)");
+                    } else {
+                        eprintln!("tinc wait: 不支持的等待模式 `{val}`（可选：any|all）");
+                    }
                     return ExitCode::FAILURE;
                 };
                 mode = Some(m);
@@ -416,13 +491,25 @@ fn cmd_wait(args: &[String]) -> ExitCode {
             }
             "--until" => {
                 let Some(val) = args.get(i + 1) else {
-                    eprintln!("tinc wait: --until 需要指定条件（done|blocked|error|idle|any）");
+                    eprintln!(
+                        "{}",
+                        crate::i18n::tr(
+                            "tinc wait: --until 需要指定条件（done|blocked|error|idle|any）",
+                            "tinc wait: --until requires a condition (done|blocked|error|idle|any)",
+                        )
+                    );
                     return ExitCode::FAILURE;
                 };
                 let Some(cond) = WaitCondition::parse(val) else {
-                    eprintln!(
-                        "tinc wait: 不支持的等待条件 `{val}`（可选：done|blocked|error|idle|any）"
-                    );
+                    if crate::i18n::is_en() {
+                        eprintln!(
+                            "tinc wait: unsupported wait condition `{val}` (expected: done|blocked|error|idle|any)"
+                        );
+                    } else {
+                        eprintln!(
+                            "tinc wait: 不支持的等待条件 `{val}`（可选：done|blocked|error|idle|any）"
+                        );
+                    }
                     return ExitCode::FAILURE;
                 };
                 until = cond;
@@ -573,7 +660,13 @@ fn cmd_focus(args: &[String]) -> ExitCode {
         pane = default_pane();
     }
     if pane.is_none() && tag.is_none() {
-        eprintln!("tinc focus: 请通过 --pane <id> 或 --tag <name> 指定窗格");
+        eprintln!(
+            "{}",
+            crate::i18n::tr(
+                "tinc focus: 请通过 --pane <id> 或 --tag <name> 指定窗格",
+                "tinc focus: specify a pane via --pane <id> or --tag <name>",
+            )
+        );
         return ExitCode::FAILURE;
     }
     let mut payload = String::from(r#"{"op":"focus""#);
@@ -670,7 +763,13 @@ fn cmd_tag(args: &[String]) -> ExitCode {
         pane = default_pane();
     }
     if !clear && name.is_none() {
-        eprintln!("tinc tag: 请指定标签名或使用 --clear 清除标签");
+        eprintln!(
+            "{}",
+            crate::i18n::tr(
+                "tinc tag: 请指定标签名或使用 --clear 清除标签",
+                "tinc tag: specify a tag name or use --clear to remove it",
+            )
+        );
         return ExitCode::FAILURE;
     }
     let tag_val = if clear { "" } else { name.as_deref().unwrap_or("") };
@@ -739,7 +838,13 @@ fn cmd_preview(args: &[String]) -> ExitCode {
         };
     }
     if raw_paths.is_empty() {
-        eprintln!("tinc preview: 请指定一个或多个图片路径（或 `-` 从标准输入读取，或 `--close` 关闭预览）");
+        eprintln!(
+            "{}",
+            crate::i18n::tr(
+                "tinc preview: 请指定一个或多个图片路径（或 `-` 从标准输入读取，或 `--close` 关闭预览）",
+                "tinc preview: specify one or more image paths (or `-` to read from stdin, or `--close`)",
+            )
+        );
         return ExitCode::FAILURE;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -750,11 +855,18 @@ fn cmd_preview(args: &[String]) -> ExitCode {
             use std::io::Read;
             let mut buf = Vec::new();
             if let Err(err) = std::io::stdin().read_to_end(&mut buf) {
-                eprintln!("tinc preview: 读取标准输入失败：{err}");
+                if crate::i18n::is_en() {
+                    eprintln!("tinc preview: failed to read stdin: {err}");
+                } else {
+                    eprintln!("tinc preview: 读取标准输入失败：{err}");
+                }
                 return ExitCode::FAILURE;
             }
             if buf.is_empty() {
-                eprintln!("tinc preview: 标准输入为空");
+                eprintln!(
+                    "{}",
+                    crate::i18n::tr("tinc preview: 标准输入为空", "tinc preview: stdin is empty")
+                );
                 return ExitCode::FAILURE;
             }
             let ext = sniff_image_ext(&buf);
@@ -763,7 +875,11 @@ fn cmd_preview(args: &[String]) -> ExitCode {
                 std::process::id()
             ));
             if let Err(err) = std::fs::write(&tmp, &buf) {
-                eprintln!("tinc preview: 写入临时图片失败：{err}");
+                if crate::i18n::is_en() {
+                    eprintln!("tinc preview: failed to write temp image: {err}");
+                } else {
+                    eprintln!("tinc preview: 写入临时图片失败：{err}");
+                }
                 return ExitCode::FAILURE;
             }
             resolved.push(tmp.to_string_lossy().into_owned());
@@ -779,7 +895,11 @@ fn cmd_preview(args: &[String]) -> ExitCode {
         };
         let canonical = std::fs::canonicalize(&path).unwrap_or(path);
         if !canonical.is_file() {
-            eprintln!("tinc preview: 文件不存在：{}", canonical.display());
+            if crate::i18n::is_en() {
+                eprintln!("tinc preview: file not found: {}", canonical.display());
+            } else {
+                eprintln!("tinc preview: 文件不存在：{}", canonical.display());
+            }
             return ExitCode::FAILURE;
         }
         resolved.push(canonical.to_string_lossy().into_owned());
@@ -858,9 +978,15 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
                 print_targets.push(AgentKind::Agy)
             }
             other => {
-                eprintln!(
-                    "tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy）"
-                );
+                if crate::i18n::is_en() {
+                    eprintln!(
+                        "tinc hooks: unknown argument `{other}` (supported: --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy)"
+                    );
+                } else {
+                    eprintln!(
+                        "tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy）"
+                    );
+                }
                 return ExitCode::FAILURE;
             }
         }
@@ -872,7 +998,11 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
             match agent_setup::install_hooks(kind) {
                 Ok(msg) => println!("[{}] {msg}", kind.display_name()),
                 Err(err) => {
-                    eprintln!("[{}] 安装失败：{err}", kind.display_name());
+                    if crate::i18n::is_en() {
+                        eprintln!("[{}] Installation failed: {err}", kind.display_name());
+                    } else {
+                        eprintln!("[{}] 安装失败：{err}", kind.display_name());
+                    }
                     all_ok = false;
                 }
             }
@@ -893,15 +1023,27 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
         }
         match agent_setup::hooks_snippet(*kind) {
             Ok((script_path, snippet)) => {
-                println!(
-                    "# {} 桥接脚本路径：{}",
-                    kind.display_name(),
-                    script_path.display()
-                );
-                let flag = kind.cli_flag();
-                println!(
-                    "# 使用 `tinc hooks --install-{flag}` 或 `--install-all` 自动安装\n"
-                );
+                if crate::i18n::is_en() {
+                    println!(
+                        "# {} bridge script path: {}",
+                        kind.display_name(),
+                        script_path.display()
+                    );
+                    let flag = kind.cli_flag();
+                    println!(
+                        "# Run `tinc hooks --install-{flag}` or `--install-all` to install automatically\n"
+                    );
+                } else {
+                    println!(
+                        "# {} 桥接脚本路径：{}",
+                        kind.display_name(),
+                        script_path.display()
+                    );
+                    let flag = kind.cli_flag();
+                    println!(
+                        "# 使用 `tinc hooks --install-{flag}` 或 `--install-all` 自动安装\n"
+                    );
+                }
                 println!("{snippet}");
             }
             Err(err) => {
@@ -931,9 +1073,15 @@ fn cmd_skill(args: &[String]) -> ExitCode {
                 install_targets.push(kind);
             }
         } else {
-            eprintln!(
-                "tinc skill: 未知参数 `{arg}`（支持 --install-<agent> 或 --install-all）"
-            );
+            if crate::i18n::is_en() {
+                eprintln!(
+                    "tinc skill: unknown argument `{arg}` (supported: --install-<agent> or --install-all)"
+                );
+            } else {
+                eprintln!(
+                    "tinc skill: 未知参数 `{arg}`（支持 --install-<agent> 或 --install-all）"
+                );
+            }
             return ExitCode::FAILURE;
         }
     }
@@ -944,7 +1092,11 @@ fn cmd_skill(args: &[String]) -> ExitCode {
             match agent_setup::install_skill(kind) {
                 Ok(msg) => println!("[{}] {msg}", kind.display_name()),
                 Err(err) => {
-                    eprintln!("[{}] 安装失败：{err}", kind.display_name());
+                    if crate::i18n::is_en() {
+                        eprintln!("[{}] Installation failed: {err}", kind.display_name());
+                    } else {
+                        eprintln!("[{}] 安装失败：{err}", kind.display_name());
+                    }
                     all_ok = false;
                 }
             }

@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
 use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeChoice};
-use winc_i18n::t;
+use winc_i18n::{LocaleChoice, t};
+
+use crate::i18n::tr;
 
 use crate::app::hc::{HcConfig, TerminalBackend};
 use crate::app::terminal::ShellChoice;
@@ -97,14 +99,14 @@ impl Page {
         Page::About,
     ];
 
-    /// 页面中文标题。
+    /// 页面标题。
     pub(crate) fn title(self) -> &'static str {
         match self {
-            Page::Appearance => "外观",
-            Page::Terminal => "终端",
-            Page::Integration => "集成",
-            Page::Shortcuts => "快捷键",
-            Page::About => "关于",
+            Page::Appearance => tr("外观", "Appearance"),
+            Page::Terminal => tr("终端", "Terminal"),
+            Page::Integration => tr("集成", "Integration"),
+            Page::Shortcuts => tr("快捷键", "Shortcuts"),
+            Page::About => tr("关于", "About"),
         }
     }
 
@@ -114,14 +116,14 @@ impl Page {
         let group = |title: &'static str, items: Vec<SettingKey>| SettingSection { title, items };
         match self {
             Page::Appearance => {
-                let mut ui_items = vec![K::ThemeMode, K::Zoom, K::WindowOpacity];
+                let mut ui_items = vec![K::Language, K::ThemeMode, K::Zoom, K::WindowOpacity];
                 if cfg!(target_os = "macos") {
                     ui_items.push(K::WindowVibrancy);
                 }
                 vec![
-                    group("界面", ui_items),
-                    group("界面字体", vec![K::UiFont, K::UiSize, K::UiFontWeight]),
-                    group("终端字体", vec![K::TermFont, K::TermSize, K::TermFontWeight]),
+                    group(tr("界面", "Interface"), ui_items),
+                    group(tr("界面字体", "UI Font"), vec![K::UiFont, K::UiSize, K::UiFontWeight]),
+                    group(tr("终端字体", "Terminal Font"), vec![K::TermFont, K::TermSize, K::TermFontWeight]),
                     group(
                         t!("settings-group-cursor"),
                         vec![K::CursorStyle, K::CursorBlinking],
@@ -145,12 +147,12 @@ impl Page {
                         t!("settings-group-shell"),
                         vec![K::DefaultShell, K::StartFolder],
                     ),
-                    group("显示与缓冲", vec![K::Scrollback, K::Contrast, K::BoldBright]),
+                    group(tr("显示与缓冲", "Display & Buffer"), vec![K::Scrollback, K::Contrast, K::BoldBright]),
                     group(t!("settings-group-behavior"), behavior),
                 ];
                 if cfg!(target_os = "macos") {
                     groups.push(group(
-                        "下拉终端",
+                        tr("下拉终端", "Quick Terminal"),
                         vec![
                             K::QuickTerminalHotkey,
                             K::QuickTerminalHeight,
@@ -162,7 +164,7 @@ impl Page {
             }
             Page::Integration => vec![
                 group("Shell", vec![K::Prompt, K::ShellIntegration]),
-                group("后端", vec![K::TerminalBackend, K::HcShowInHerdr]),
+                group(tr("后端", "Backend"), vec![K::TerminalBackend, K::HcShowInHerdr]),
             ],
             Page::Shortcuts | Page::About => Vec::new(),
         }
@@ -194,6 +196,8 @@ pub(crate) struct SettingSpec {
 /// 可恢复默认值的设置项标识。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SettingKey {
+    /// 界面语言。
+    Language,
     /// 外观颜色模式。
     ThemeMode,
     /// 界面缩放。
@@ -259,7 +263,8 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 31] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 32] = [
+    SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
     SettingKey::WindowOpacity,
@@ -297,6 +302,12 @@ impl SettingKey {
     /// 返回设置项的声明式元数据（标题、说明与搜索关键词对齐 Winc `b3fcb30`）。
     pub(crate) fn spec(self) -> SettingSpec {
         let (page, title, desc, keywords) = match self {
+            SettingKey::Language => (
+                Page::Appearance,
+                tr("语言", "Language"),
+                None,
+                "language locale i18n chinese english 语言 中文 英文 跟随系统",
+            ),
             SettingKey::ThemeMode => (
                 Page::Appearance,
                 t!("settings-theme"),
@@ -359,20 +370,20 @@ impl SettingKey {
             ),
             SettingKey::Scrollback => (
                 Page::Terminal,
-                "回滚行数",
-                Some("终端保留的历史输出行数"),
+                tr("回滚行数", "Scrollback Lines"),
+                Some(tr("终端保留的历史输出行数", "Number of history lines kept in scrollback")),
                 "scrollback history 缓冲 历史 回滚",
             ),
             SettingKey::Contrast => (
                 Page::Terminal,
-                "最低对比度",
-                Some("自动调整文字颜色以保证可读性"),
+                tr("最低对比度", "Minimum Contrast"),
+                Some(tr("自动调整文字颜色以保证可读性", "Automatically adjust text colors for readability")),
                 "contrast minimum 保护 对比度 可读性",
             ),
             SettingKey::BoldBright => (
                 Page::Terminal,
-                "粗体显示为亮色",
-                Some("粗体文字同时使用高亮色"),
+                tr("粗体显示为亮色", "Bold as Bright"),
+                Some(tr("粗体文字同时使用高亮色", "Render bold text using bright ANSI colors")),
                 "bold bright ansi 粗体 亮色",
             ),
             SettingKey::DefaultShell => (
@@ -408,25 +419,25 @@ impl SettingKey {
             SettingKey::ShellIntegration => (
                 Page::Integration,
                 t!("settings-terminal-shell-integration"),
-                Some("按命令分块显示输出，追踪当前目录"),
+                Some(tr("按命令分块显示输出，追踪当前目录", "Group output by command block and track working directory")),
                 "shell integration block 命令块 目录 集成",
             ),
             SettingKey::Prompt => (
                 Page::Integration,
-                "提示符",
+                tr("提示符", "Prompt"),
                 Some(t!("settings-terminal-prompt-desc")),
                 "prompt 内置 提示符 tinc",
             ),
             SettingKey::ClickToMoveCursor => (
                 Page::Terminal,
-                "单击移动光标",
-                Some("在命令行内直接单击移动光标，不影响拖动选字（关闭后仍可 ⌥+单击）"),
+                tr("单击移动光标", "Click to Move Cursor"),
+                Some(tr("在命令行内直接单击移动光标，不影响拖动选字（关闭后仍可 ⌥+单击）", "Click in the command line to move cursor without affecting drag selection (⌥+Click still works when off)")),
                 "click cursor move prompt mouse 单击 光标 鼠标 命令行",
             ),
             SettingKey::WheelZoom => (
                 Page::Terminal,
                 t!("settings-wheel-zoom"),
-                Some("按住 ⌘（非 macOS 为 Ctrl）滚动滚轮以缩放终端字号"),
+                Some(tr("按住 ⌘（非 macOS 为 Ctrl）滚动滚轮以缩放终端字号", "Hold ⌘ (Ctrl on non-macOS) and scroll to zoom terminal font size")),
                 "wheel zoom scroll font size pinch 滚轮 缩放 字号 触控板",
             ),
             SettingKey::RestoreOutput => (
@@ -443,44 +454,44 @@ impl SettingKey {
             ),
             SettingKey::TerminalBackend => (
                 Page::Integration,
-                "终端后端",
-                Some("使用 herdr-core 托管新终端，支持关窗保活与手机端接入"),
+                tr("终端后端", "Terminal Backend"),
+                Some(tr("使用 herdr-core 托管新终端，支持关窗保活与手机端接入", "Host new terminals via herdr-core for persistence and remote access")),
                 "backend herdr core hc pty 后端 保活 远程 集成",
             ),
             SettingKey::HcShowInHerdr => (
                 Page::Integration,
-                "在 Herdr 中显示",
-                Some("为新建的 herdr-core 终端添加空间标签以同步到 Herdr"),
+                tr("在 Herdr 中显示", "Show in Herdr"),
+                Some(tr("为新建的 herdr-core 终端添加空间标签以同步到 Herdr", "Tag new herdr-core terminals so they appear in Herdr")),
                 "herdr space app sync 同步 显示 集成",
             ),
             SettingKey::WindowOpacity => (
                 Page::Appearance,
-                "背景不透明度",
-                Some("调节窗口整体不透明度，配合毛玻璃使用效果更佳"),
+                tr("背景不透明度", "Background Opacity"),
+                Some(tr("调节窗口整体不透明度，配合毛玻璃使用效果更佳", "Adjust window opacity; works best with vibrancy enabled")),
                 "opacity transparent alpha 透明 不透明度 背景 窗口",
             ),
             SettingKey::WindowVibrancy => (
                 Page::Appearance,
-                "毛玻璃背景",
-                Some("启用 macOS 系统毛玻璃模糊（不透明度为 100% 时自动按 85% 透出）"),
+                tr("毛玻璃背景", "Background Vibrancy"),
+                Some(tr("启用 macOS 系统毛玻璃模糊（不透明度为 100% 时自动按 85% 透出）", "Enable macOS vibrancy blur (uses 85% translucency when opacity is 100%)")),
                 "vibrancy blur glass frosted 毛玻璃 模糊 透明 背景 macos",
             ),
             SettingKey::QuickTerminalHotkey => (
                 Page::Terminal,
-                "全局下拉终端热键",
-                Some("在任意应用中按下全局热键从屏幕顶部快速呼出或隐藏下拉终端"),
+                tr("全局下拉终端热键", "Quick Terminal Hotkey"),
+                Some(tr("在任意应用中按下全局热键从屏幕顶部快速呼出或隐藏下拉终端", "Press a global hotkey anywhere to toggle the drop-down terminal")),
                 "quick terminal quake dropdown hotkey 下拉 终端 全局 热键 快捷键",
             ),
             SettingKey::QuickTerminalHeight => (
                 Page::Terminal,
-                "下拉终端高度",
-                Some("下拉终端展开时占当前屏幕可用高度的百分比"),
+                tr("下拉终端高度", "Quick Terminal Height"),
+                Some(tr("下拉终端展开时占当前屏幕可用高度的百分比", "Percentage of available screen height when expanded")),
                 "quick terminal height size 下拉 终端 高度 比例",
             ),
             SettingKey::QuickTerminalHideOnBlur => (
                 Page::Terminal,
-                "失焦自动隐藏",
-                Some("切换到其他应用或窗口时自动收起下拉终端并保持会话运行"),
+                tr("失焦自动隐藏", "Hide on Blur"),
+                Some(tr("切换到其他应用或窗口时自动收起下拉终端并保持会话运行", "Automatically hide Quick Terminal when switching apps while keeping sessions alive")),
                 "quick terminal blur hide focus 下拉 终端 失焦 自动 隐藏",
             ),
         };
@@ -502,6 +513,8 @@ pub(crate) enum Hit {
     Search,
     /// 左侧分类栏切换页。
     Page(Page),
+    /// 切换界面语言。
+    Language(LocaleChoice),
     /// 切换外观模式（跟随系统 / 浅色 / 深色）。
     ThemeMode(ThemeChoice),
     /// 选择指定深浅色主题下标。
@@ -940,6 +953,7 @@ pub(crate) fn is_changed(
     key: SettingKey,
 ) -> bool {
     match key {
+        SettingKey::Language => config.language.is_some_and(|v| v != LocaleChoice::Auto),
         SettingKey::ThemeMode => config.theme.is_some_and(|v| v != ThemeChoice::Auto),
         SettingKey::Zoom => config.ui_zoom.is_some_and(|v| v != 100),
         SettingKey::UiFont => config.ui_font.is_some(),
@@ -1052,6 +1066,10 @@ pub(crate) fn apply_hit(
                 }
             }
             HitEffect::None
+        }
+        Hit::Language(choice) => {
+            config.language = (choice != LocaleChoice::Auto).then_some(choice);
+            HitEffect::ConfigChanged
         }
         Hit::ThemeMode(choice) => {
             config.theme = Some(choice);
@@ -1232,6 +1250,7 @@ pub(crate) fn apply_hit(
         }
         Hit::Reset(key) => {
             match key {
+                SettingKey::Language => config.language = None,
                 SettingKey::ThemeMode => config.theme = None,
                 SettingKey::Zoom => config.ui_zoom = None,
                 SettingKey::UiFont => config.ui_font = None,
@@ -1482,7 +1501,7 @@ pub(crate) fn start_folder_menu_entries(current: Option<&str>) -> Vec<PopupEntry
         },
         PopupEntry::Separator,
         PopupEntry::Item {
-            title: Cow::Borrowed("选择目录…"),
+            title: Cow::Borrowed(tr("选择目录…", "Choose Folder…")),
             command: MenuCommand::StartFolderChoose,
             enabled: true,
             checked: custom.is_some(),

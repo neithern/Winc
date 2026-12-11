@@ -153,11 +153,22 @@ impl TincApp {
                     let name = path
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or_else(|| path.to_str().unwrap_or("可执行文件"));
+                        .unwrap_or_else(|| {
+                            path.to_str()
+                                .unwrap_or(crate::i18n::tr("可执行文件", "executable"))
+                        });
                     self.open_confirm(
-                        format!("运行可执行文件“{name}”？"),
-                        format!("{} 将由系统默认终端执行。", path.display()),
-                        "运行".to_owned(),
+                        if crate::i18n::is_en() {
+                            format!("Run executable \"{name}\"?")
+                        } else {
+                            format!("运行可执行文件“{name}”？")
+                        },
+                        if crate::i18n::is_en() {
+                            format!("{} will be executed by the system default terminal.", path.display())
+                        } else {
+                            format!("{} 将由系统默认终端执行。", path.display())
+                        },
+                        crate::i18n::tr("运行", "Run").to_owned(),
                         true,
                         ConfirmAction::OpenExecutable(path),
                     );
