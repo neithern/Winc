@@ -72,17 +72,85 @@ impl TincApp {
     }
 
 
-    /// 顶栏左侧留白（macOS 非全屏时避开交通灯按钮）。
-    pub(crate) fn tab_left_inset(&self) -> f32 {
+    /// 顶栏左侧固定边栏开关按钮矩形（参考 Winc `layout.rs` 的 `sidebar_button`）。
+    pub(crate) fn sidebar_button_rect(&self) -> Rect {
+        use crate::theme::{BUTTON, LEFT_BUTTONS_GAP};
         let fullscreen = self
             .window
             .as_ref()
             .is_some_and(|w| w.fullscreen().is_some());
-        if cfg!(target_os = "macos") && !fullscreen && self.traffic_lights_end > 0.0 {
-            self.traffic_lights_end + 10.0
+        let x = if cfg!(target_os = "macos") && !fullscreen && self.traffic_lights_end > 0.0 {
+            self.traffic_lights_end + LEFT_BUTTONS_GAP - (BUTTON - crate::icons::SIDEBAR_WIDTH) / 2.0
         } else {
-            10.0
+            8.0
+        };
+        Rect::new(x, (TOP_BAR - BUTTON) / 2.0, BUTTON, BUTTON)
+    }
+
+    /// 左侧 Agent 总览边栏当前展开比例 `0.0..=1.0`（含平滑滑动动画）。
+    pub(crate) fn agent_sidebar_shown(&self) -> f32 {
+        let target = if self.agent_panel.open { 1.0 } else { 0.0 };
+        let Some((from, started)) = self.agent_panel.motion else {
+            return target;
+        };
+        if !self.animations_enabled() {
+            return target;
         }
+        let t = (started.elapsed().as_secs_f32() / agent_panel::SIDEBAR_ANIM.as_secs_f32())
+            .clamp(0.0, 1.0);
+        // ease-out cubic，对齐 Winc 面板滑动手感。
+        let eased = 1.0 - (1.0 - t).powi(3);
+        (from + (target - from) * eased).clamp(0.0, 1.0)
+    }
+
+    /// 左侧 Agent 总览边栏展开时的目标宽度（受窗口最小终端宽度约束）。
+    pub(crate) fn agent_sidebar_full_w(&self) -> f32 {
+        let min_w = crate::theme::MIN_PANEL_WIDTH;
+        let max_w = (self.window_size.0 - 320.0).max(min_w);
+        self.agent_panel.width.clamp(min_w, max_w).round()
+    }
+
+    /// 左侧 Agent 总览边栏当前实际占据的可见宽度（逻辑像素）。
+    pub(crate) fn agent_sidebar_visible_w(&self) -> f32 {
+        let shown = self.agent_sidebar_shown();
+        if shown <= 0.001 {
+            return 0.0;
+        }
+        (self.agent_sidebar_full_w() * shown).round()
+    }
+
+    /// 左侧 Agent 总览边栏当前可视裁剪矩形（关闭且动画结束时为 `None`）。
+    pub(crate) fn agent_sidebar_rect(&self) -> Option<Rect> {
+        let visible_w = self.agent_sidebar_visible_w();
+        if visible_w <= 0.0 {
+            return None;
+        }
+        Some(Rect::new(0.0, 0.0, visible_w, self.window_size.1.max(0.0)))
+    }
+
+    /// 左侧 Agent 总览边栏右边缘分隔线拖拽热区（6px 宽，对齐 Winc `splitter`）。
+    pub(crate) fn agent_sidebar_splitter(&self) -> Option<Rect> {
+        if !self.agent_panel.open || self.agent_sidebar_shown() < 0.99 {
+            return None;
+        }
+        let visible_w = self.agent_sidebar_visible_w();
+        Some(Rect::new(
+            (visible_w - 3.0).max(0.0),
+            0.0,
+            6.0,
+            self.window_size.1.max(0.0),
+        ))
+    }
+
+    /// 判断窗口坐标是否落在左侧 Agent 总览边栏（或右边缘拖动手柄）区域内。
+    pub(crate) fn in_agent_sidebar(&self, x: f32, y: f32) -> bool {
+        self.agent_sidebar_rect().is_some_and(|r| r.contains(x, y))
+            || self.agent_sidebar_splitter().is_some_and(|r| r.contains(x, y))
+    }
+
+    /// 顶栏左侧留白（无边栏展开时从边栏切换按钮右侧起步）。
+    pub(crate) fn tab_left_inset(&self) -> f32 {
+        self.sidebar_button_rect().right() + crate::theme::TAB_GAP
     }
 
     /// 最低对比度保护设置值。
@@ -102,7 +170,8 @@ impl TincApp {
 
     pub(crate) fn body_rect(&self) -> Rect {
         let (w, h) = self.window_size;
-        Rect::new(0.0, TOP_BAR, w.max(0.0), (h - TOP_BAR).max(0.0))
+        let left = self.agent_sidebar_visible_w();
+        Rect::new(left, TOP_BAR, (w - left).max(0.0), (h - TOP_BAR).max(0.0))
     }
 
     /// 计算第 `index` 个标签各窗格的可选矩形（放大模式下隐藏窗格为 `None`）。

@@ -111,6 +111,13 @@ impl TincApp {
             }
         }
         if self
+            .agent_panel
+            .motion
+            .is_some_and(|(_, at)| at.elapsed() < agent_panel::SIDEBAR_ANIM)
+        {
+            return true;
+        }
+        if self
             .external_writes
             .values()
             .any(|at| at.elapsed() < EXTERNAL_WRITE_FLASH)
@@ -334,6 +341,20 @@ impl TincApp {
         let use_display_link = self.has_display_link();
         let mut run_display_link = self.pty_pending_redraw;
 
+        if let Some((_, at)) = self.agent_panel.motion {
+            if !animations || now.duration_since(at) >= agent_panel::SIDEBAR_ANIM {
+                self.agent_panel.motion = None;
+                self.sync_terminal_sizes();
+                redraw = true;
+            } else if use_display_link {
+                run_display_link = true;
+            } else {
+                let next = now + Duration::from_millis(16);
+                due = Some(due.map_or(next, |d| d.min(next)));
+                redraw = true;
+            }
+        }
+
         if self.settings.open && self.settings.about_logo_at.is_some() {
             if animations && self.settings.about_logo_build().is_some() {
                 if use_display_link {
@@ -447,14 +468,14 @@ impl TincApp {
             && match self.focus {
                 Focus::Terminal => {
                     !self.settings.open
-                        && !self.agent_panel.open
                         && self.tabs.get(self.active).is_some_and(|t| {
                             t.cursor.visible
                                 && t.ended.is_none()
                                 && self.terminal_cursor(t.cursor).1
                         })
                 }
-                Focus::Find | Focus::Rename | Focus::SettingsSearch | Focus::AgentPanel => true,
+                Focus::Find | Focus::Rename | Focus::SettingsSearch => true,
+                Focus::AgentPanel => false,
             };
         if needs_blink {
             if now >= self.blink_at {

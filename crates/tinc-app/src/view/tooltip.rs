@@ -13,7 +13,7 @@ pub(in crate::view) const TIP_LINE: f32 = 18.0;
 
 /// 统一绘制当前活动层（设置浮层或主窗口）的悬停工具提示。
 pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    if !matches!(app.drag, Drag::None) || app.agent_panel.open {
+    if !matches!(app.drag, Drag::None) {
         return;
     }
 
@@ -70,6 +70,10 @@ fn active_button_tip(app: &App) -> Option<(Rect, &'static str, Option<&'static s
         let hit = app.settings.hover?;
         let (label, shortcut) = App::settings_tooltip_spec(hit)?;
         let rect = app.settings.rect_of(hit)?;
+        Some((rect, label, shortcut))
+    } else if let Some(hit) = app.agent_panel.hover {
+        let (label, shortcut) = app.agent_panel_tooltip_spec(hit)?;
+        let rect = app.agent_panel.rect_of(hit)?;
         Some((rect, label, shortcut))
     } else {
         let hit = app.hover?;

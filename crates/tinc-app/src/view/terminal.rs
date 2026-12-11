@@ -46,7 +46,6 @@ const MIN_SHOWN_DURATION: u32 = 50;
 /// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条与浮动提示条。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits.clear();
-    app.ime_cursor = None;
     draw_header(app, frame);
     draw_panes(app, frame);
     draw_find(app, frame);
@@ -54,8 +53,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     draw_error_toast(app, frame, upload_rect);
 }
 
-/// 顶栏：左侧标签栏（自适应宽度、横向滚动、标签间分隔线、状态点、圆底关闭按钮、内联重命名）
-/// + `+` 按钮，右侧「连接至…」、拆分与查找按钮。顶栏与正文共用 `p.editor_bg`，之间无横线分隔（与 Winc 一致）。
+/// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、标签栏（自适应宽度、横向滚动、标签间分隔线、
+/// 状态点、圆底关闭按钮、内联重命名）+ `+` 按钮，右侧「连接至…」、拆分与查找按钮。
 fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
@@ -63,10 +62,15 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let header = Rect::new(0.0, 0.0, width, TOP_BAR);
     let y = (TOP_BAR - TAB_HEIGHT) / 2.0;
     let button_y = (TOP_BAR - BUTTON) / 2.0;
-    let left = app.tab_left_inset();
+    let sidebar_btn = app.sidebar_button_rect();
+    let visible_w = app.agent_sidebar_visible_w();
+    let left = if visible_w > 0.0 {
+        (visible_w + crate::theme::TAB_INSET).max(sidebar_btn.right() + TAB_GAP)
+    } else {
+        sidebar_btn.right() + TAB_GAP
+    };
 
-    let agent_btn = Rect::new(width - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
-    let find = Rect::new(agent_btn.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
+    let find = Rect::new(width - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
     let split = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(split.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let zoomed_pill = app.active_tab_zoomed().map(|(cur, total)| {
@@ -164,24 +168,22 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     icons::search(frame, center(find), 1.0, p.text_muted, header);
     hits.push((find, HeaderHit::Find));
 
-    let agent_hovered = app.hover == Some(HeaderHit::AgentPanel);
-    draw_button(frame, p, agent_btn, header, agent_hovered, app.agent_panel.open);
-    let agent_color = if app.agent_panel.open || agent_hovered {
-        p.text
-    } else {
-        p.text_muted
-    };
-    icons::modules(frame, center(agent_btn), agent_color, header);
-    if let Some(level) = app.agent_panel_attention_level() {
+    let sidebar_hovered = app.hover == Some(HeaderHit::AgentPanel);
+    draw_button(frame, p, sidebar_btn, header, sidebar_hovered, false);
+    let sidebar_color = if sidebar_hovered { p.text } else { p.text_muted };
+    icons::sidebar(frame, center(sidebar_btn), app.agent_panel.open, sidebar_color, header);
+    if !app.agent_panel.open
+        && let Some(level) = app.agent_panel_attention_level()
+    {
         let dot_color = match level {
             StatusState::Blocked => p.warning,
             StatusState::Error => p.error,
             _ => p.accent,
         };
-        let dot = Rect::new(agent_btn.right() - 6.0, agent_btn.y + 3.0, 5.0, 5.0);
+        let dot = Rect::new(sidebar_btn.right() - 6.0, sidebar_btn.y + 3.0, 5.0, 5.0);
         frame.rect_clipped(dot, 2.5, dot_color, header);
     }
-    hits.push((agent_btn, HeaderHit::AgentPanel));
+    hits.push((sidebar_btn, HeaderHit::AgentPanel));
 
     app.header_hits = hits;
 }

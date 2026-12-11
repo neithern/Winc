@@ -949,7 +949,7 @@ unsafe fn build_main_menu() {
             // 面板与关注
             add_cmd_item(
                 &menu,
-                "Agent 总览",
+                "Agent 面板",
                 MenuCommand::ToggleAgentPanel,
                 "a",
                 MOD_COMMAND | MOD_SHIFT,
