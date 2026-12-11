@@ -681,12 +681,12 @@ unsafe fn build_main_menu() {
             return;
         };
 
-        // 1. 本地化「Tinc」应用菜单并在「关于」后插入「设置… ⌘,」。
+        // 1. 本地化「Tinc」应用菜单（并将「关于」改绑到设置关于页）并在其后插入「设置… ⌘,」。
         let app_item: *mut AnyObject = msg_send![main_menu, itemAtIndex: 0isize];
         if let Some(app_item) = app_item.as_ref() {
             let app_menu: *mut AnyObject = msg_send![app_item, submenu];
             if let Some(app_menu) = app_menu.as_ref() {
-                localize_app_menu(app_menu, app);
+                localize_app_menu(app_menu, app, delegate);
                 if let Some(settings) =
                     make_cmd_item("设置…", MenuCommand::Settings, ",", MOD_COMMAND, delegate)
                 {
@@ -913,8 +913,8 @@ unsafe fn build_main_menu() {
     }
 }
 
-unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject) {
-    // SAFETY: 在主线程遍历 `winit` 默认生成的应用菜单并替换标题。
+unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &AnyObject) {
+    // SAFETY: 在主线程遍历 `winit` 默认生成的应用菜单并替换标题，同时将标准「关于」改绑为打开设置关于页。
     unsafe {
         let services: *mut AnyObject = msg_send![app, servicesMenu];
         let count: isize = msg_send![app_menu, numberOfItems];
@@ -925,11 +925,17 @@ unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject) {
             };
             let submenu: *mut AnyObject = msg_send![item, submenu];
             let action: Option<Sel> = msg_send![item, action];
+            let action_name = action.and_then(|s| s.name().to_str().ok());
             let title = if !submenu.is_null() && submenu == services {
                 Some("服务")
             } else {
-                match action.and_then(|s| s.name().to_str().ok()) {
-                    Some("orderFrontStandardAboutPanel:") => Some("关于 Tinc"),
+                match action_name {
+                    Some("orderFrontStandardAboutPanel:") => {
+                        let () = msg_send![item, setTarget: delegate];
+                        let () = msg_send![item, setAction: Sel::register(MENU_ACTION)];
+                        let () = msg_send![item, setTag: MenuCommand::About.to_tag()];
+                        Some("关于 Tinc")
+                    }
                     Some("hide:") => Some("隐藏 Tinc"),
                     Some("hideOtherApplications:") => Some("隐藏其他"),
                     Some("unhideAllApplications:") => Some("全部显示"),

@@ -500,6 +500,8 @@ pub struct TincApp {
     pub(crate) pending_spawns: Vec<PendingSpawn>,
     /// 启动待恢复的会话（握手完成后应用）。
     restore_state: Option<state::TincState>,
+    /// 新版本首次启动时待写入首个活动终端窗格的 `--help` 欢迎字节流（可选绑定目标窗格 ID）。
+    welcome_replay: Option<(Option<u16>, Vec<u8>)>,
     /// 正在重命名的标签 `(tab_id, field)`。
     pub(crate) rename: Option<(u16, TextField)>,
     /// 查找条状态。
@@ -665,6 +667,7 @@ impl TincApp {
             active: 0,
             pending_spawns,
             restore_state,
+            welcome_replay: None,
             rename: None,
             find: None,
             next_id: 0,
@@ -965,6 +968,28 @@ impl TincApp {
         (self.notify_config)();
     }
 
+    /// 设置新版本首次启动时待写入活动终端窗格的帮助输出。
+    pub(crate) fn set_welcome_help_replay(&mut self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            self.welcome_replay = Some((None, bytes));
+        }
+    }
+
+    /// 取出待写入指定窗格的新版本欢迎帮助输出（若绑定了其他窗格则保留不消费）。
+    pub(super) fn take_welcome_replay_for(&mut self, pane_id: u16) -> Vec<u8> {
+        let matches = self
+            .welcome_replay
+            .as_ref()
+            .is_some_and(|(target, _)| target.is_none_or(|id| id == pane_id));
+        if matches {
+            self.welcome_replay
+                .take()
+                .map_or_else(Vec::new, |(_, bytes)| bytes)
+        } else {
+            Vec::new()
+        }
+    }
+
     /// 将当前窗口大小/位置、多标签与拆分状态保存到 `state.json`。
     pub fn save_state(&mut self) {
         if self.is_quick_terminal {
@@ -1001,6 +1026,7 @@ impl TincApp {
             });
         }
         let snapshot = state::TincState {
+            last_version: Some(winc_version::VERSION.to_owned()),
             window,
             active: self.active.min(saved_tabs.len().saturating_sub(1)),
             tabs: saved_tabs,
@@ -2606,16 +2632,24 @@ impl TincApp {
         let size = self.default_grid_size();
         let hc_ready = hc::is_available(&self.hc_config);
         self.hc_available = hc_ready;
-        for saved_tab in saved.tabs {
+        let active_tab_idx = saved.active.min(saved.tabs.len().saturating_sub(1));
+        for (tab_idx, saved_tab) in saved.tabs.into_iter().enumerate() {
             let mut panes = Vec::new();
-            for saved_pane in saved_tab.panes {
+            let active_pane_idx = saved_tab.pane_at.min(saved_tab.panes.len().saturating_sub(1));
+            for (pane_idx, saved_pane) in saved_tab.panes.into_iter().enumerate() {
                 self.next_id = self.next_id.wrapping_add(1);
                 let id = self.next_id;
+                let is_active_pane = tab_idx == active_tab_idx && pane_idx == active_pane_idx;
                 let cwd_str = saved_pane.cwd;
                 let cwd = cwd_str.clone().into_bytes();
                 if let Some(addr) = saved_pane.hc
                     && hc_ready
                 {
+                    if is_active_pane
+                        && let Some((target, _)) = &mut self.welcome_replay
+                    {
+                        *target = Some(id);
+                    }
                     let mode = if saved_pane.hc_attached {
                         hc::HcMode::Attached
                     } else {
@@ -2632,6 +2666,11 @@ impl TincApp {
                         Arc::clone(&self.wake),
                     );
                 } else {
+                    let replay = if is_active_pane {
+                        self.take_welcome_replay_for(id)
+                    } else {
+                        Vec::new()
+                    };
                     let env = local_env(&self.config, self.window_key, id);
                     if let Some(client) = &self.client {
                         client.send(&ToHelper::Spawn {
@@ -2645,7 +2684,7 @@ impl TincApp {
                             size,
                             integration: integration.clone(),
                             banner: Vec::new(),
-                            replay: Vec::new(),
+                            replay,
                             record: None,
                         });
                     }
@@ -2723,6 +2762,9 @@ impl TincApp {
             let use_hc = req.shell.is_none() && self.use_hc_backend();
             let explicit_label = req.shell.as_ref().map(|(p, _)| p.clone());
             if use_hc {
+                if let Some((target @ None, _)) = &mut self.welcome_replay {
+                    *target = Some(id);
+                }
                 self.hc_panes
                     .insert(id, hc::HcPane::starting(hc::HcMode::Owned));
                 hc::spawn_start(
@@ -2735,6 +2777,7 @@ impl TincApp {
                     Arc::clone(&self.wake),
                 );
             } else {
+                let replay = self.take_welcome_replay_for(id);
                 let env = local_env(&self.config, self.window_key, id);
                 let (program, args) = self.spawn_shell(req.shell);
                 if let Some(client) = &self.client {
@@ -2749,7 +2792,7 @@ impl TincApp {
                         size,
                         integration: integration.clone(),
                         banner: Vec::new(),
-                        replay: Vec::new(),
+                        replay,
                         record: None,
                     });
                 }

@@ -34,20 +34,23 @@ impl TincApp {
             .into_iter()
             .map(String::into_bytes)
             .collect();
-        client.send(&ToHelper::Spawn {
-            tab: pane_id,
-            program: Some(hc_bin.into_bytes()),
-            args,
-            login: false,
-            cwd: Vec::new(),
-            env,
-            scrollback,
-            size,
-            integration: None,
-            banner: Vec::new(),
-            replay: Vec::new(),
-            record: None,
-        });
+        let replay = self.take_welcome_replay_for(pane_id);
+        if let Some(client) = &self.client {
+            client.send(&ToHelper::Spawn {
+                tab: pane_id,
+                program: Some(hc_bin.into_bytes()),
+                args,
+                login: false,
+                cwd: Vec::new(),
+                env,
+                scrollback,
+                size,
+                integration: None,
+                banner: Vec::new(),
+                replay,
+                record: None,
+            });
+        }
         true
     }
 
@@ -60,6 +63,7 @@ impl TincApp {
         let size = self
             .pane_by_id(pane_id)
             .map_or_else(|| self.default_grid_size(), |p| p.size);
+        let replay = self.take_welcome_replay_for(pane_id);
         if let Some(client) = &self.client {
             client.send(&ToHelper::Spawn {
                 tab: pane_id,
@@ -72,7 +76,7 @@ impl TincApp {
                 size,
                 integration,
                 banner: Vec::new(),
-                replay: Vec::new(),
+                replay,
                 record: None,
             });
         }
