@@ -4,7 +4,7 @@
 
 #[cfg(target_os = "macos")]
 use std::borrow::Cow;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use cpui_render::Rect;
 use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeChoice};
@@ -21,8 +21,6 @@ use crate::field::TextField;
 use crate::menu::{MenuCommand, PopupEntry};
 use crate::theme::{CODE_FONT, Themes, UI_FONT};
 
-/// 「关于」页应用图标由「Ti」变形为斜放 T 主图标的动效时长。
-pub(crate) const LOGO_BUILD: Duration = Duration::from_millis(1450);
 
 /// 界面缩放档位（百分比）。
 pub(crate) const ZOOM_STEPS: [u16; 9] = [70, 80, 90, 100, 110, 125, 150, 175, 200];
@@ -762,15 +760,13 @@ impl SettingsUi {
         self.about_logo_at = None;
     }
 
-    /// 返回「关于」页图标逐层出现动画的当前进度（`0.0..1.0`）；未在播放或已播完时返回 `None`。
+    /// 返回「关于」页图标循环变形动画已播放的毫秒数；未在关于页、正在搜索或未启动时返回 `None`。
     pub(crate) fn about_logo_build(&self) -> Option<f32> {
-        let start = self.about_logo_at?;
-        let elapsed = start.elapsed();
-        if elapsed >= LOGO_BUILD {
-            None
-        } else {
-            Some((elapsed.as_secs_f32() / LOGO_BUILD.as_secs_f32()).clamp(0.0, 1.0))
+        if self.page != Page::About || self.searching() {
+            return None;
         }
+        let start = self.about_logo_at?;
+        Some(start.elapsed().as_secs_f32() * 1000.0)
     }
 
     /// 当前是否处于搜索过滤状态。

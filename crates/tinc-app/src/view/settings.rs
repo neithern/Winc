@@ -1654,7 +1654,11 @@ fn draw_about_page(
     // 居中产品头部。
     let logo_x = (x + (w - SETTINGS_LOGO) / 2.0).round();
     let logo = Rect::new(logo_x, y + 12.0, SETTINGS_LOGO, SETTINGS_LOGO);
-    draw_tinc_logo(frame, logo, clip, app.settings.about_logo_build());
+    let logo_ms = app
+        .animations_enabled()
+        .then(|| app.settings.about_logo_build())
+        .flatten();
+    draw_tinc_logo(frame, logo, clip, logo_ms);
 
     let name_size = app.fonts.ui + 7.0;
     let name = "Tinc";
@@ -1795,13 +1799,13 @@ fn draw_about_page(
 }
 
 /// 按 Tinc 自身图标 `assets/icon.svg`（方案 D：斜放折叠 T + 光标横条 + 圆点）绘制，
-/// 支持由「Ti」动态变形为最终主图标的动效。
-fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, build: Option<f32>) {
+/// 支持「主图标 → Ti → 停顿 0.5 秒 → 主图标 → 停顿 0.5 秒」循环变形动效。
+fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elapsed_ms: Option<f32>) {
     use std::sync::{Mutex, OnceLock};
 
     let size = (rect.w * frame.scale()).round().max(1.0) as u32;
-    if let Some(t) = build.filter(|&b| b < 1.0) {
-        let pixels = rasterize_tinc_icon(size, Some(t));
+    if let Some(ms) = elapsed_ms {
+        let pixels = rasterize_tinc_icon(size, Some(ms));
         frame.pixels((rect.x, rect.y), size, size, &pixels, clip);
         return;
     }
@@ -1818,12 +1822,14 @@ fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, build: Option<f
 
 /// 按 `crates/tinc-app/assets/icon.svg`（1024×1024）光栅化为直通 RGBA8。
 ///
-/// `build` 为 `Some(t)` 时播放「Ti → 主图标」变形动效：
-/// 1. 底板淡入回弹缩放并显露直立的「Ti」（白色折叠 `T` + 青绿竖向 `i` 与圆点）；
-/// 2. 短暂停顿让「Ti」清晰可见；
-/// 3. 白色 `T` 顺时针旋转 45° 落入斜放提示符位，青绿 `i` 竖杠顺时针放倒 90° 变为光标横条 `_`，
-///    圆点轻盈上移至右上角定格。
-fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
+/// `elapsed_ms` 为 `Some(ms)` 时循环播放「主图标 ↔ Ti」变形动效：
+/// 1. 首次入场 `0..550ms`：底板与前景淡入回弹缩放，展示斜放主图标；
+/// 2. 随后每 `2800ms` 循环一轮：
+///    - `0..900ms`：主图标变形为直立「Ti」；
+///    - `900..1400ms`：「Ti」停顿 0.5 秒；
+///    - `1400..2300ms`：「Ti」变回主图标；
+///    - `2300..2800ms`：主图标停顿 0.5 秒后进入下一轮。
+fn rasterize_tinc_icon(size: u32, elapsed_ms: Option<f32>) -> Vec<u8> {
     fn lerp(a: f32, b: f32, t: f32) -> f32 {
         a + (b - a) * t
     }
@@ -1908,13 +1914,26 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
     const DOT_STOPS: [(f32, u32); 3] = [(0.0, 0x5EEAD4), (0.5, 0x2DD4BF), (1.0, 0x14B8A6)];
     let teal = hex(0x14B8A6);
 
-    let (tile_opacity, tile_scale, fg_opacity, fg_scale, morph) = match build {
-        Some(t) => {
-            let tile_op = ease_out_cubic(t, 0.0, 0.22);
-            let tile_sc = 0.84 + 0.16 * overshoot(span(t, 0.0, 0.34), 1.45);
-            let fg_op = ease_out_cubic(t, 0.08, 0.26);
-            let fg_sc = 0.90 + 0.10 * overshoot(span(t, 0.08, 0.34), 1.2);
-            let m = ease_in_out_back(t, 0.38, 1.0);
+    let (tile_opacity, tile_scale, fg_opacity, fg_scale, morph) = match elapsed_ms {
+        Some(ms) => {
+            let tile_op = ease_out_cubic(ms, 0.0, 320.0);
+            let tile_sc = 0.84 + 0.16 * overshoot(span(ms, 0.0, 490.0), 1.45);
+            let fg_op = ease_out_cubic(ms, 115.0, 380.0);
+            let fg_sc = 0.90 + 0.10 * overshoot(span(ms, 115.0, 490.0), 1.2);
+            let m = if ms <= 550.0 {
+                1.0
+            } else {
+                let cycle = (ms - 550.0) % 2800.0;
+                if cycle <= 900.0 {
+                    1.0 - ease_in_out_back(cycle, 0.0, 900.0)
+                } else if cycle < 1400.0 {
+                    0.0
+                } else if cycle <= 2300.0 {
+                    ease_in_out_back(cycle, 1400.0, 2300.0)
+                } else {
+                    1.0
+                }
+            };
             (tile_op, tile_sc, fg_op, fg_sc, m)
         }
         None => (1.0, 1.0, 1.0, 1.0, 1.0),
@@ -1922,7 +1941,7 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
     let inv_tile_scale = if tile_scale.abs() > 1e-4 { 1.0 / tile_scale } else { 1.0 };
     let inv_fg_scale = if fg_scale.abs() > 1e-4 { 1.0 / fg_scale } else { 1.0 };
 
-    // 1. 白色折叠 T：由直立「T」（0°）顺时针旋转 45° 落入方案 D 斜放位（顶横向左上偏置，更接近 `>` 轮廓）。
+    // 1. 白色折叠 T：`morph` 由 1（方案 D 斜放位 45°）过渡到 0（直立「T」0°）。
     let t_cx = lerp(412.0, 446.0, morph);
     let t_cy = lerp(348.0, 500.0, morph);
     let t_angle = lerp(0.0, std::f32::consts::FRAC_PI_4, morph);
@@ -1934,7 +1953,7 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
     let t_r = 54.0_f32;
     let t_stem_h = lerp(448.0, 328.0, morph);
 
-    // 2. 青绿「i」竖杠：由竖直（-90°）顺时针放倒 90° 变为底部水平光标横条 `_`（0°）。
+    // 2. 青绿横条 / `i` 竖杠：`morph` 由 1（水平光标横条 `_` 0°）逆时针立起 90° 到 0（竖直 `i` -90°）。
     let bar_cx = lerp(734.0, 654.0, morph);
     let bar_cy = lerp(604.0, 666.0, morph);
     let bar_angle = lerp(-std::f32::consts::FRAC_PI_2, 0.0, morph);
@@ -1944,7 +1963,7 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
     let bar_half_len = bar_len * 0.5;
     let bar_half_thick = bar_thick * 0.5;
 
-    // 3. 青绿「i」圆点：从「i」上方轻盈飘移至右上角。
+    // 3. 青绿圆点：`morph` 由 1（右上角）轻盈落回 0（「i」上方）。
     let dot_cx = lerp(734.0, 774.0, morph);
     let dot_cy = lerp(348.0, 296.0, morph);
     let dot_r = lerp(54.0, 50.0, morph);
@@ -1952,7 +1971,7 @@ fn rasterize_tinc_icon(size: u32, build: Option<f32>) -> Vec<u8> {
     let n = size as usize;
     let mut out = vec![0u8; n * n * 4];
     let step = 1024.0 / size as f32;
-    let offsets: &[f32] = if build.is_some() {
+    let offsets: &[f32] = if elapsed_ms.is_some() {
         &[0.25, 0.75]
     } else {
         &[0.125, 0.375, 0.625, 0.875]
