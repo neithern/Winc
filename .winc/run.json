@@ -3,35 +3,35 @@
   "configurations": [
     {
       "name": "run",
-      "command": "cargo run -- --new-instance",
+      "command": "cargo build -p tinc -p winc-pty && ./target/debug/tinc",
       "args": [],
       "cwd": ".",
       "env": {}
     },
     {
       "name": "clean",
-      "command": "mkdir -p /tmp/winc-clean && HOME=/tmp/winc-clean ./target/debug/winc --new-instance",
+      "command": "mkdir -p /tmp/tinc-clean && HOME=/tmp/tinc-clean ./target/debug/tinc",
       "args": [],
       "cwd": ".",
       "env": {}
     },
     {
-      "name": "run SSH",
-      "command": "WINC_SERVER_DIR=target/remote-server cargo run --release -- --new-instance",
+      "name": "tinc-app",
+      "command": "cargo xtask tinc-app",
       "args": [],
       "cwd": ".",
       "env": {}
     },
     {
       "name": "check",
-      "command": "cargo check",
+      "command": "cargo check -p tinc -p tinc-app",
       "args": [],
       "cwd": ".",
       "env": {}
     },
     {
       "name": "test",
-      "command": "cargo test",
+      "command": "cargo test -p tinc-app",
       "args": [],
       "cwd": ".",
       "env": {}
