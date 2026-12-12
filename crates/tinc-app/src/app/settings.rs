@@ -468,13 +468,13 @@ impl SettingKey {
             SettingKey::WindowOpacity => (
                 Page::Appearance,
                 tr("背景不透明度", "Background Opacity"),
-                Some(tr("调节窗口整体不透明度，配合毛玻璃使用效果更佳", "Adjust window opacity; works best with vibrancy enabled")),
+                Some(tr("调节窗口背景不透明度", "Adjust window background opacity")),
                 "opacity transparent alpha 透明 不透明度 背景 窗口",
             ),
             SettingKey::WindowVibrancy => (
                 Page::Appearance,
                 tr("毛玻璃背景", "Background Vibrancy"),
-                Some(tr("启用 macOS 系统毛玻璃模糊（不透明度为 100% 时自动按 85% 透出）", "Enable macOS vibrancy blur (uses 85% translucency when opacity is 100%)")),
+                Some(tr("启用 macOS 毛玻璃模糊效果", "Enable macOS vibrancy blur")),
                 "vibrancy blur glass frosted 毛玻璃 模糊 透明 背景 macos",
             ),
             SettingKey::QuickTerminalHotkey => (
@@ -887,7 +887,7 @@ impl AgentNotifyMode {
 pub(crate) struct TincPrefs {
     /// 是否允许在普通 Shell 命令行内直接左键单击移动光标（默认开启）。
     pub click_to_move_cursor: bool,
-    /// 窗口背景不透明度（百分比 `40..=100`，默认 `90`）。
+    /// 窗口背景不透明度（百分比 `40..=100`，默认 `85`）。
     pub window_opacity: u8,
     /// 是否启用 macOS 毛玻璃背景（默认开启）。
     pub window_vibrancy: bool,
@@ -905,7 +905,7 @@ impl Default for TincPrefs {
     fn default() -> Self {
         Self {
             click_to_move_cursor: true,
-            window_opacity: 90,
+            window_opacity: 85,
             window_vibrancy: true,
             quick_terminal_hotkey: QuickTerminalHotkey::platform_default(),
             quick_terminal_height: 45,
@@ -937,7 +937,7 @@ impl TincPrefs {
         let window_opacity = obj
             .get("windowOpacity")
             .and_then(winc_config::Json::as_number)
-            .map_or(90, |v| (v.round() as i64).clamp(40, 100) as u8);
+            .map_or(85, |v| (v.round() as i64).clamp(40, 100) as u8);
         let window_vibrancy = obj
             .get("windowVibrancy")
             .and_then(winc_config::Json::as_bool)
@@ -1050,7 +1050,7 @@ pub(crate) fn is_changed(
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
         SettingKey::HcShowInHerdr => !hc.show_in_herdr,
-        SettingKey::WindowOpacity => prefs.window_opacity != 90,
+        SettingKey::WindowOpacity => prefs.window_opacity != 85,
         SettingKey::WindowVibrancy => !prefs.window_vibrancy,
         SettingKey::QuickTerminalHotkey => {
             prefs.quick_terminal_hotkey != QuickTerminalHotkey::platform_default()
@@ -1341,7 +1341,7 @@ pub(crate) fn apply_hit(
                     return HitEffect::HcConfigChanged;
                 }
                 SettingKey::WindowOpacity => {
-                    prefs.window_opacity = 90;
+                    prefs.window_opacity = 85;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::WindowVibrancy => {
