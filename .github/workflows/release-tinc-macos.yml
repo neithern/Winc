@@ -124,11 +124,15 @@ jobs:
 
           echo "APPLE_API_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
           echo "SIGNING_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
-      - name: Install Rust targets
+      - name: Install Rust nightly toolchain and targets
         run: |
           set -euo pipefail
           rustup show active-toolchain
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          rustup toolchain install nightly --profile minimal \
+            --component rust-src \
+            --target aarch64-apple-darwin \
+            --target x86_64-apple-darwin
+          rustup run nightly rustc --version
       - name: Run packaging unit tests
         run: |
           set -euo pipefail
@@ -146,8 +150,14 @@ jobs:
             app="target/$target/release/bundle-tinc/Tinc.app"
             dmg="target/dist/Tinc-$VERSION-macos-$arch.dmg"
 
+            RUSTFLAGS="-Z location-detail=none -C force-unwind-tables=no -Z unstable-options -C panic=immediate-abort" \
+              cargo +nightly build --release --locked \
+                -p tinc -p winc-pty \
+                --target "$target" \
+                -Z build-std=std,panic_abort
+
             TINC_SIGN_IDENTITY="$MACOS_SIGNING_IDENTITY" \
-              cargo xtask tinc-app --target "$target"
+              cargo xtask tinc-app --target "$target" --no-build
             cargo xtask tinc-dmg --app "$app" --output "$dmg"
 
             codesign --force --timestamp --sign "$MACOS_SIGNING_IDENTITY" "$dmg"
