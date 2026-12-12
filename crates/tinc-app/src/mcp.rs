@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use winc_config::Json;
@@ -15,7 +16,7 @@ use crate::ipc::{
     json_string, send_request, send_request_with_timeout,
 };
 
-const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
+const DEFAULT_PROTOCOL_VERSION: &str = "2025-03-26";
 
 /// 以 stdio JSON-RPC 2.0 模式运行 Tinc 内置 MCP Server，直至标准输入关闭。
 pub fn run_stdio() -> ExitCode {
@@ -76,7 +77,7 @@ fn handle_line(line: &str) -> Option<String> {
             Some(jsonrpc_result(&id, &result))
         }
         "ping" => Some(jsonrpc_result(&id, "{}")),
-        "tools/list" => Some(jsonrpc_result(&id, TOOLS_LIST_RESULT)),
+        "tools/list" => Some(jsonrpc_result(&id, tools_list_result())),
         "tools/call" => {
             let Some(p) = params else {
                 return Some(jsonrpc_error(&id, -32602, "Invalid params: expected object"));
@@ -446,4 +447,340 @@ fn jsonrpc_error(id_raw: &str, code: i32, message: &str) -> String {
     )
 }
 
-const TOOLS_LIST_RESULT: &str = r#"{"tools":[{"name":"tinc_list_panes","description":"List all Tinc windows, tabs, and panes with pane id, semantic tag, cwd, process, detected agent, and OSC 7501 status/progress.","annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"inputSchema":{"type":"object","properties":{}}},{"name":"tinc_new_tab","description":"Open a new terminal tab in Tinc, optionally specifying cwd, initial command, and semantic tag.","annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},"inputSchema":{"type":"object","properties":{"cwd":{"type":"string","description":"Initial working directory."},"cmd":{"type":"string","description":"Optional command to run on startup."},"tag":{"type":"string","description":"Optional semantic tag for stable addressing."}}}},{"name":"tinc_split_pane","description":"Split an existing Tinc pane horizontally (h, default) or vertically (v), optionally assigning a semantic tag to the new pane.","annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},"inputSchema":{"type":"object","properties":{"pane":{"type":"integer","description":"Target pane id to split (defaults to $TINC_PANE or active pane)."},"target_tag":{"type":"string","description":"Target pane semantic tag to split."},"direction":{"type":"string","enum":["h","v"],"description":"Split direction: h (side-by-side) or v (top-bottom)."},"cwd":{"type":"string","description":"Working directory for the new pane."},"cmd":{"type":"string","description":"Optional command to run in the new pane."},"tag":{"type":"string","description":"Optional semantic tag to assign to the newly created pane."}}}},{"name":"tinc_send","description":"Send input text to a Tinc pane, with optional Enter key and atomic event-driven wait (refuses to send if target pane is already blocked).","annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},"inputSchema":{"type":"object","required":["text"],"properties":{"pane":{"type":"integer","description":"Target pane id."},"tag":{"type":"string","description":"Target pane semantic tag."},"text":{"type":"string","description":"Text or command to send."},"enter":{"type":"boolean","description":"Append Enter (CR) after text."},"wait":{"type":"string","enum":["done","blocked","error","idle","any"],"description":"Atomically wait for this condition after sending."},"timeout_ms":{"type":"integer","description":"Wait timeout in milliseconds."}}}},{"name":"tinc_wait","description":"Event-driven wait until one or multiple panes reach a status condition (no polling needed).","annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"inputSchema":{"type":"object","properties":{"pane":{"type":"integer","description":"Single target pane id."},"panes":{"type":"array","items":{"type":"integer"},"description":"Multiple target pane ids to wait on concurrently."},"tag":{"type":"string","description":"Single target pane semantic tag."},"tags":{"type":"array","items":{"type":"string"},"description":"Multiple target pane semantic tags to wait on concurrently."},"mode":{"type":"string","enum":["any","all"],"description":"Multi-pane wait mode: any (first match) or all (all match)."},"until":{"type":"string","enum":["done","blocked","error","idle","any"],"description":"Target status condition (default: done)."},"timeout_ms":{"type":"integer","description":"Wait timeout in milliseconds."}}}},{"name":"tinc_capture","description":"Capture recent terminal output from a pane, or structured OSC 133 metadata/output of the last command.","annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"inputSchema":{"type":"object","properties":{"pane":{"type":"integer","description":"Target pane id."},"tag":{"type":"string","description":"Target pane semantic tag."},"lines":{"type":"integer","description":"Number of recent lines to capture (default: 200)."},"last_command":{"type":"boolean","description":"If true, return structured OSC 133 last command (command, cwd, exit_code, duration_ms, running, text)."}}}},{"name":"tinc_focus","description":"Switch to and focus a specific Tinc pane by id or semantic tag.","annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"inputSchema":{"type":"object","properties":{"pane":{"type":"integer","description":"Target pane id."},"tag":{"type":"string","description":"Target pane semantic tag."}}}},{"name":"tinc_close","description":"Programmatically close a Tinc pane by id or semantic tag without confirmation dialogs.","annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false},"inputSchema":{"type":"object","properties":{"pane":{"type":"integer","description":"Target pane id."},"tag":{"type":"string","description":"Target pane semantic tag."}}}},{"name":"tinc_tag","description":"Set or clear a semantic tag on a Tinc pane (empty string clears the tag).","annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},"inputSchema":{"type":"object","required":["tag"],"properties":{"pane":{"type":"integer","description":"Target pane id (defaults to $TINC_PANE or active pane)."},"tag":{"type":"string","description":"Tag name to assign, or empty string to clear."}}}}]}"#;
+/// 将格式化后的 `TOOLS_LIST_RESULT` 压缩为单行 JSON，满足 MCP stdio NDJSON 传输约束。
+fn tools_list_result() -> &'static str {
+    static COMPACT: OnceLock<String> = OnceLock::new();
+    COMPACT.get_or_init(|| compact_json(TOOLS_LIST_RESULT))
+}
+
+fn compact_json(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_string = false;
+    let mut escaped = false;
+    for ch in input.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+        } else if !ch.is_whitespace() {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+const TOOLS_LIST_RESULT: &str = r#"{
+  "tools": [
+    {
+      "name": "tinc_list_panes",
+      "description": "List all Tinc windows, tabs, and panes with pane id, semantic tag, cwd, process, detected agent, and OSC 7501 status/progress.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      }
+    },
+    {
+      "name": "tinc_new_tab",
+      "description": "Open a new terminal tab in Tinc, optionally specifying cwd, initial command, and semantic tag.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cwd": {
+            "type": "string",
+            "description": "Initial working directory."
+          },
+          "cmd": {
+            "type": "string",
+            "description": "Optional command to run on startup."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Optional semantic tag for stable addressing."
+          }
+        }
+      }
+    },
+    {
+      "name": "tinc_split_pane",
+      "description": "Split an existing Tinc pane horizontally (h, default) or vertically (v), optionally assigning a semantic tag to the new pane.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Target pane id to split (defaults to $TINC_PANE or active pane)."
+          },
+          "target_tag": {
+            "type": "string",
+            "description": "Target pane semantic tag to split."
+          },
+          "direction": {
+            "type": "string",
+            "enum": ["h", "v"],
+            "description": "Split direction: h (side-by-side) or v (top-bottom)."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Working directory for the new pane."
+          },
+          "cmd": {
+            "type": "string",
+            "description": "Optional command to run in the new pane."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Optional semantic tag to assign to the newly created pane."
+          }
+        }
+      }
+    },
+    {
+      "name": "tinc_send",
+      "description": "Send input text to a Tinc pane, with optional Enter key and atomic event-driven wait (refuses to send if target pane is already blocked).",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Target pane id."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Target pane semantic tag."
+          },
+          "text": {
+            "type": "string",
+            "description": "Text or command to send."
+          },
+          "enter": {
+            "type": "boolean",
+            "description": "Append Enter (CR) after text."
+          },
+          "wait": {
+            "type": "string",
+            "enum": ["done", "blocked", "error", "idle", "any"],
+            "description": "Atomically wait for this condition after sending."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "description": "Wait timeout in milliseconds."
+          }
+        }
+      }
+    },
+    {
+      "name": "tinc_wait",
+      "description": "Event-driven wait until one or multiple panes reach a status condition (no polling needed).",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Single target pane id."
+          },
+          "panes": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Multiple target pane ids to wait on concurrently."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Single target pane semantic tag."
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Multiple target pane semantic tags to wait on concurrently."
+          },
+          "mode": {
+            "type": "string",
+            "enum": ["any", "all"],
+            "description": "Multi-pane wait mode: any (first match) or all (all match)."
+          },
+          "until": {
+            "type": "string",
+            "enum": ["done", "blocked", "error", "idle", "any"],
+            "description": "Target status condition (default: done)."
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "description": "Wait timeout in milliseconds."
+          }
+        }
+      }
+    },
+    {
+      "name": "tinc_capture",
+      "description": "Capture recent terminal output from a pane, or structured OSC 133 metadata/output of the last command.",
+      "annotations": {
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Target pane id."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Target pane semantic tag."
+          },
+          "lines": {
+            "type": "integer",
+            "description": "Number of recent lines to capture (default: 200)."
+          },
+          "last_command": {
+            "type": "boolean",
+            "description": "If true, return structured OSC 133 last command (command, cwd, exit_code, duration_ms, running, text)."
+          }
+        }
+      }
+    },
+    {
+      "name": "tinc_focus",
+      "description": "Switch to and focus a specific Tinc pane by id or semantic tag.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Target pane id."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Target pane semantic tag."
+          }
+        }
+      }
+    },
+    {
+      "name": "tinc_close",
+      "description": "Programmatically close a Tinc pane by id or semantic tag without confirmation dialogs.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Target pane id."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Target pane semantic tag."
+          }
+        }
+      }
+    },
+    {
+      "name": "tinc_tag",
+      "description": "Set or clear a semantic tag on a Tinc pane (empty string clears the tag).",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": ["tag"],
+        "properties": {
+          "pane": {
+            "type": "integer",
+            "description": "Target pane id (defaults to $TINC_PANE or active pane)."
+          },
+          "tag": {
+            "type": "string",
+            "description": "Tag name to assign, or empty string to clear."
+          }
+        }
+      }
+    }
+  ]
+}"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tools_list_result_is_single_line_valid_json() {
+        let compact = tools_list_result();
+        assert!(!compact.contains('\n'));
+        let parsed = Json::parse(compact).expect("tools/list result must be valid JSON");
+        let tools = parsed
+            .as_object()
+            .and_then(|o| o.get("tools"))
+            .and_then(Json::as_array)
+            .expect("tools array");
+        assert_eq!(tools.len(), 9);
+        for tool in tools {
+            let obj = tool.as_object().unwrap();
+            let name = obj.get("name").and_then(Json::as_str).unwrap();
+            let destructive = obj
+                .get("annotations")
+                .and_then(Json::as_object)
+                .and_then(|a| a.get("destructiveHint"))
+                .and_then(Json::as_bool)
+                .unwrap();
+            assert_eq!(destructive, name == "tinc_close", "tool {name}");
+        }
+    }
+}
