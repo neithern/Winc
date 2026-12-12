@@ -395,6 +395,26 @@ pub fn set_default_terminal(make_default: bool) -> bool {
     ok
 }
 
+/// 播放一条 macOS 系统提示音（用于「仅提示音」模式，非阻塞）。
+pub fn play_notification_sound() {
+    // SAFETY: 主线程调用 AppKit `NSSound` 公开 API；未找到指定音效时回退到 `NSBeep`。
+    unsafe {
+        if let Some(name) = ns_string("Glass") {
+            let sound: *mut AnyObject = msg_send![class!(NSSound), soundNamed: &*name];
+            if let Some(sound) = sound.as_ref() {
+                let _: Bool = msg_send![sound, stop];
+                let _: Bool = msg_send![sound, play];
+                return;
+            }
+        }
+        #[link(name = "AppKit", kind = "framework")]
+        unsafe extern "C" {
+            fn NSBeep();
+        }
+        NSBeep();
+    }
+}
+
 /// 发送一条 macOS 原生桌面通知（在后台线程异步调用 `osascript`，开发态与 `.app` 均安全可用）。
 pub fn post_notification(title: &str, subtitle: &str, body: &str) {
     let title = sanitize_applescript(if title.trim().is_empty() { "Tinc" } else { title }, 120);

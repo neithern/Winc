@@ -259,27 +259,35 @@ impl TincApp {
                         && (!self.focused || !is_viewed)
                         && let Some(s) = status.as_ref()
                     {
-                        let title = s
-                            .app
-                            .as_deref()
-                            .filter(|v| !v.is_empty())
-                            .unwrap_or(if tab_label.is_empty() { "Tinc" } else { &tab_label });
-                        let subtitle = s.title.as_deref().unwrap_or("");
-                        let default_body = match (s.state, s.kind) {
-                            (StatusState::Blocked, Some(StatusKind::Permission)) => tr("等待你批准操作", "Waiting for your approval"),
-                            (StatusState::Blocked, Some(StatusKind::Question)) => tr("等待你回答问题", "Waiting for your answer"),
-                            (StatusState::Blocked, Some(StatusKind::Auth)) => tr("需要登录或验证凭据", "Login or authentication required"),
-                            (StatusState::Blocked, None) => tr("等待你的处理", "Waiting for your action"),
-                            (StatusState::Error, _) => tr("任务执行出错", "Task failed with error"),
-                            (StatusState::Done, _) => tr("任务已完成", "Task completed"),
-                            _ => "",
-                        };
-                        let body = s
-                            .msg
-                            .as_deref()
-                            .filter(|v| !v.is_empty())
-                            .unwrap_or(default_body);
-                        crate::macos::post_notification(title, subtitle, body);
+                        match self.prefs.agent_notify {
+                            settings::AgentNotifyMode::Off => {}
+                            settings::AgentNotifyMode::Sound => {
+                                crate::macos::play_notification_sound();
+                            }
+                            settings::AgentNotifyMode::System => {
+                                let title = s
+                                    .app
+                                    .as_deref()
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or(if tab_label.is_empty() { "Tinc" } else { &tab_label });
+                                let subtitle = s.title.as_deref().unwrap_or("");
+                                let default_body = match (s.state, s.kind) {
+                                    (StatusState::Blocked, Some(StatusKind::Permission)) => tr("等待你批准操作", "Waiting for your approval"),
+                                    (StatusState::Blocked, Some(StatusKind::Question)) => tr("等待你回答问题", "Waiting for your answer"),
+                                    (StatusState::Blocked, Some(StatusKind::Auth)) => tr("需要登录或验证凭据", "Login or authentication required"),
+                                    (StatusState::Blocked, None) => tr("等待你的处理", "Waiting for your action"),
+                                    (StatusState::Error, _) => tr("任务执行出错", "Task failed with error"),
+                                    (StatusState::Done, _) => tr("任务已完成", "Task completed"),
+                                    _ => "",
+                                };
+                                let body = s
+                                    .msg
+                                    .as_deref()
+                                    .filter(|v| !v.is_empty())
+                                    .unwrap_or(default_body);
+                                crate::macos::post_notification(title, subtitle, body);
+                            }
+                        }
                     }
                     self.notify_ipc_waiters(id, WaitEvent::Status);
                     changed
@@ -296,16 +304,24 @@ impl TincApp {
                     }
                     #[cfg(target_os = "macos")]
                     if !self.focused || !self.is_pane_viewed(id) {
-                        let fallback = self
-                            .pane_by_id_mut(id)
-                            .map(|t| t.label().to_owned())
-                            .unwrap_or_else(|| "Tinc".to_owned());
-                        let display_title = if title.is_empty() {
-                            fallback.as_str()
-                        } else {
-                            title.as_str()
-                        };
-                        crate::macos::post_notification(display_title, "", &body);
+                        match self.prefs.agent_notify {
+                            settings::AgentNotifyMode::Off => {}
+                            settings::AgentNotifyMode::Sound => {
+                                crate::macos::play_notification_sound();
+                            }
+                            settings::AgentNotifyMode::System => {
+                                let fallback = self
+                                    .pane_by_id_mut(id)
+                                    .map(|t| t.label().to_owned())
+                                    .unwrap_or_else(|| "Tinc".to_owned());
+                                let display_title = if title.is_empty() {
+                                    fallback.as_str()
+                                } else {
+                                    title.as_str()
+                                };
+                                crate::macos::post_notification(display_title, "", &body);
+                            }
+                        }
                     }
                     false
                 }

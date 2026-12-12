@@ -731,6 +731,25 @@ fn draw_setting_row(
             Hit::HcShowInHerdr,
             clip,
         ),
+        SettingKey::AgentNotify => {
+            use crate::app::settings::AgentNotifyMode as N;
+            let choices = [
+                (N::Off, tr("不通知", "Off")),
+                (N::System, tr("系统通知", "System")),
+                (N::Sound, tr("仅提示音", "Sound Only")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.prefs.agent_notify,
+                &choices,
+                Hit::AgentNotify,
+                clip,
+            );
+        }
     }
 }
 
@@ -1016,10 +1035,10 @@ fn draw_integration_page(
         g.bottom()
     };
 
-    // 4. AI Agent 集成（仅展示本机已检测到的 Agent，保留内置 MCP Server 卡片，并提供刷新图标按钮）。
+    // 4. Agent 集成（Agent 通知、内置 MCP Server 与本机已检测到的 Agent，并提供刷新图标按钮）。
     let y = y + SETTINGS_GROUP_GAP;
     let heading_rect = Rect::new(x + SETTINGS_INSET, y, w - SETTINGS_INSET * 2.0, SETTINGS_TITLE);
-    ui_text_small(frame, app, heading_rect.x, heading_rect, tr("AI Agent 集成", "AI Agent Integrations"), p.text_dim, clip);
+    ui_text_small(frame, app, heading_rect.x, heading_rect, tr("Agent 集成", "Agent Integrations"), p.text_dim, clip);
     let btn_size = (SETTINGS_TITLE - 2.0).min(BUTTON);
     let refresh_btn = Rect::new(
         (heading_rect.right() - btn_size).round(),
@@ -1038,10 +1057,19 @@ fn draw_integration_page(
     let y = heading_rect.bottom();
 
     let installed = app.settings.installed_agents.clone();
+    let notify_h = setting_row_height(SettingKey::AgentNotify);
     let total_rows = installed.len().max(1) + 1;
-    let ag = Rect::new(x, y, w, SETTINGS_ROW * total_rows as f32);
+    let ag = Rect::new(x, y, w, notify_h + SETTINGS_ROW * total_rows as f32);
     frame.rect_clipped(ag, RADIUS_CARD, p.group_bg, clip);
     let mut ry = y;
+    let notify_row = Rect::new(x, ry, w, notify_h);
+    draw_setting_row(app, frame, notify_row, SettingKey::AgentNotify, clip);
+    ry += notify_h;
+    draw_separator(frame, p, x, ry, w, clip);
+    let mcp_row = Rect::new(x, ry, w, SETTINGS_ROW);
+    draw_mcp_server_row(app, frame, mcp_row, clip);
+    ry += SETTINGS_ROW;
+    draw_separator(frame, p, x, ry, w, clip);
     if installed.is_empty() {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
         ui_text(
@@ -1053,7 +1081,6 @@ fn draw_integration_page(
             p.text_muted,
             clip,
         );
-        ry += SETTINGS_ROW;
     } else {
         for (idx, (kind, status)) in installed.into_iter().enumerate() {
             if idx > 0 {
@@ -1064,9 +1091,6 @@ fn draw_integration_page(
             ry += SETTINGS_ROW;
         }
     }
-    draw_separator(frame, p, x, ry, w, clip);
-    let mcp_row = Rect::new(x, ry, w, SETTINGS_ROW);
-    draw_mcp_server_row(app, frame, mcp_row, clip);
     ag.bottom()
 }
 

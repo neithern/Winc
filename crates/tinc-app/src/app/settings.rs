@@ -258,10 +258,12 @@ pub(crate) enum SettingKey {
     QuickTerminalHeight,
     /// 下拉终端失焦时自动隐藏。
     QuickTerminalHideOnBlur,
+    /// Agent 任务完成或需要关注时的通知方式。
+    AgentNotify,
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 32] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 33] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -294,6 +296,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 32] = [
     SettingKey::QuickTerminalHotkey,
     SettingKey::QuickTerminalHeight,
     SettingKey::QuickTerminalHideOnBlur,
+    SettingKey::AgentNotify,
 ];
 
 impl SettingKey {
@@ -492,6 +495,12 @@ impl SettingKey {
                 Some(tr("切换到其他应用或窗口时自动收起下拉终端并保持会话运行", "Automatically hide Quick Terminal when switching apps while keeping sessions alive")),
                 "quick terminal blur hide focus 下拉 终端 失焦 自动 隐藏",
             ),
+            SettingKey::AgentNotify => (
+                Page::Integration,
+                tr("Agent 通知", "Agent Notifications"),
+                Some(tr("Agent 任务完成、出错或等待确认时的提醒方式", "How to alert when an Agent finishes, errors, or needs input")),
+                "agent notify notification sound alert 通知 提醒 提示音 系统通知 不通知",
+            ),
         };
         SettingSpec {
             page,
@@ -577,6 +586,8 @@ pub(crate) enum Hit {
     QuickTerminalHeight(bool),
     /// 切换下拉终端失焦自动隐藏。
     QuickTerminalHideOnBlur,
+    /// 选择 Agent 任务完成时的通知方式。
+    AgentNotify(AgentNotifyMode),
     /// 将某项设置恢复默认。
     Reset(SettingKey),
     /// 切换是否将 Tinc 设为 macOS 默认终端。
@@ -840,6 +851,37 @@ impl QuickTerminalHotkey {
     }
 }
 
+/// Agent 任务完成或需要关注时的通知方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentNotifyMode {
+    /// 不通知。
+    Off,
+    /// 弹出系统通知。
+    System,
+    /// 仅播放提示音（默认）。
+    Sound,
+}
+
+impl AgentNotifyMode {
+    /// 序列化键值。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::System => "system",
+            Self::Sound => "sound",
+        }
+    }
+
+    /// 从字符串反序列化。
+    pub(crate) fn parse(s: &str) -> Self {
+        match s {
+            "off" => Self::Off,
+            "system" => Self::System,
+            _ => Self::Sound,
+        }
+    }
+}
+
 /// Tinc 独立交互与窗口偏好（持久化在 `prefs.json`，不侵入 `winc-config`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TincPrefs {
@@ -855,6 +897,8 @@ pub(crate) struct TincPrefs {
     pub quick_terminal_height: u8,
     /// 下拉终端失焦时自动隐藏（默认开启）。
     pub quick_terminal_hide_on_blur: bool,
+    /// Agent 任务完成或需要关注时的通知方式（默认仅提示音）。
+    pub agent_notify: AgentNotifyMode,
 }
 
 impl Default for TincPrefs {
@@ -866,6 +910,7 @@ impl Default for TincPrefs {
             quick_terminal_hotkey: QuickTerminalHotkey::platform_default(),
             quick_terminal_height: 45,
             quick_terminal_hide_on_blur: true,
+            agent_notify: AgentNotifyMode::Sound,
         }
     }
 }
@@ -910,6 +955,11 @@ impl TincPrefs {
             .get("quickTerminalHideOnBlur")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(true);
+        let agent_notify = obj
+            .get("agentNotify")
+            .and_then(winc_config::Json::as_str)
+            .map(AgentNotifyMode::parse)
+            .unwrap_or(AgentNotifyMode::Sound);
         Self {
             click_to_move_cursor,
             window_opacity,
@@ -917,6 +967,7 @@ impl TincPrefs {
             quick_terminal_hotkey,
             quick_terminal_height,
             quick_terminal_hide_on_blur,
+            agent_notify,
         }
     }
 
@@ -929,13 +980,14 @@ impl TincPrefs {
             let _ = std::fs::create_dir_all(parent);
         }
         let out = format!(
-            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {}\n}}\n",
+            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\"\n}}\n",
             self.click_to_move_cursor,
             self.window_opacity,
             self.window_vibrancy,
             self.quick_terminal_hotkey.as_str(),
             self.quick_terminal_height,
             self.quick_terminal_hide_on_blur,
+            self.agent_notify.as_str(),
         );
         let _ = crate::paths::write_atomic(&path, &out, false);
     }
@@ -1005,6 +1057,7 @@ pub(crate) fn is_changed(
         }
         SettingKey::QuickTerminalHeight => prefs.quick_terminal_height != 45,
         SettingKey::QuickTerminalHideOnBlur => !prefs.quick_terminal_hide_on_blur,
+        SettingKey::AgentNotify => prefs.agent_notify != AgentNotifyMode::Sound,
     }
 }
 
@@ -1244,6 +1297,10 @@ pub(crate) fn apply_hit(
             prefs.quick_terminal_hide_on_blur = !prefs.quick_terminal_hide_on_blur;
             HitEffect::PrefsChanged
         }
+        Hit::AgentNotify(mode) => {
+            prefs.agent_notify = mode;
+            HitEffect::PrefsChanged
+        }
         Hit::Reset(key) => {
             match key {
                 SettingKey::Language => config.language = None,
@@ -1301,6 +1358,10 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::QuickTerminalHideOnBlur => {
                     prefs.quick_terminal_hide_on_blur = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::AgentNotify => {
+                    prefs.agent_notify = AgentNotifyMode::Sound;
                     return HitEffect::PrefsChanged;
                 }
             }
