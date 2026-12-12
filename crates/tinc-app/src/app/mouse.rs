@@ -20,7 +20,7 @@ impl TincApp {
             HeaderHit::Split => (tr("向右拆分终端（⇧⌘D 向下拆分）", "Split Right (⇧⌘D to Split Down)"), Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
             HeaderHit::ZoomPane => (tr("还原分屏布局", "Restore Split Layout"), Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" })),
             HeaderHit::BroadcastInput => (tr("关闭广播输入", "Stop Broadcasting Input"), Some(if mac { "⌥⌘I" } else { "Alt+Ctrl+Shift+I" })),
-            HeaderHit::LockPane => (tr("点击解锁窗格（允许外部写入）", "Click to unlock pane (allow external writes)"), Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" })),
+            HeaderHit::LockPane(_) => (tr("已锁定，点击解锁", "Locked — click to unlock"), Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" })),
             HeaderHit::Find => (tr("查找", "Find"), Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
             HeaderHit::Close(_) => (tr("关闭标签", "Close Tab"), Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
             HeaderHit::Unpin(_) => (tr("取消固定", "Unpin"), None),
@@ -447,7 +447,7 @@ impl TincApp {
             HeaderHit::Split => self.split_active_tab(),
             HeaderHit::ZoomPane => self.toggle_zoom_pane(),
             HeaderHit::BroadcastInput => self.toggle_broadcast_input(),
-            HeaderHit::LockPane => self.toggle_lock_active_pane(),
+            HeaderHit::LockPane(id) => self.toggle_lock_pane(id),
             HeaderHit::Find => {
                 let on_active = self.find.as_ref().is_some_and(|f| {
                     self.tabs.get(self.active).is_some_and(|t| t.id == f.tab)

@@ -200,8 +200,8 @@ pub(crate) enum HeaderHit {
     ConnectMenu,
     /// 顶栏右侧 Agent 状态总览面板按钮。
     AgentPanel,
-    /// 顶栏「已锁定」状态胶囊按钮（点击解锁当前窗格）。
-    LockPane,
+    /// 窗格右上角的锁定状态指示点（点击解锁指定窗格）。
+    LockPane(u16),
     /// 拆分终端按钮。
     Split,
     /// 顶栏单窗格放大还原胶囊按钮。
