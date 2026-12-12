@@ -353,9 +353,11 @@ pub(crate) struct TextMetrics {
 }
 
 impl TextMetrics {
-    /// 按当前字号计算字体度量。
-    pub(crate) fn of(fonts: &FontSystem, sizes: &ViewFonts) -> Self {
-        let terminal = fonts.metrics(Font::new(TERMINAL_FONT, sizes.terminal));
+    /// 按当前字号与渲染缩放比例计算字体度量；终端字符格宽对齐到整数物理像素（[`Metrics::on_pixel_grid`]）。
+    pub(crate) fn of(fonts: &FontSystem, sizes: &ViewFonts, scale: f32) -> Self {
+        let terminal = fonts
+            .metrics(Font::new(TERMINAL_FONT, sizes.terminal))
+            .on_pixel_grid(scale);
         Self {
             ui: fonts.metrics(Font::ui(sizes.ui)),
             terminal,
@@ -597,7 +599,7 @@ impl TincApp {
         restore_state: Option<state::SavedWindow>,
     ) -> Self {
         let fonts = ViewFonts::of(&config);
-        let metrics = TextMetrics::of(&font_system, &fonts);
+        let metrics = TextMetrics::of(&font_system, &fonts, 1.0);
         #[cfg(target_os = "macos")]
         let system_dark = crate::macos::system_is_dark();
         #[cfg(not(target_os = "macos"))]
@@ -753,6 +755,7 @@ impl TincApp {
                 renderer.set_zoom(zoom);
                 self.window_size = renderer.logical_size();
                 self.renderer = Some(renderer);
+                self.measure_fonts();
             }
             Err(err) => {
                 self.error = Some(if crate::i18n::is_en() {
@@ -979,12 +982,12 @@ impl TincApp {
             let _ = self.apply_fonts();
         }
         self.fonts = ViewFonts::of(&self.config);
-        self.metrics = TextMetrics::of(&self.font_system, &self.fonts);
         if let Some(renderer) = &mut self.renderer {
             let zoom = f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;
             renderer.set_zoom(zoom);
             self.window_size = renderer.logical_size();
         }
+        self.measure_fonts();
         self.place_traffic_lights();
         self.refresh_palette();
         self.sync_terminal_sizes();
@@ -1049,6 +1052,12 @@ impl TincApp {
         }
     }
 
+    /// 按当前字号与渲染缩放比例重新测量字体度量；字号、字体或缩放比例变化后调用。
+    fn measure_fonts(&mut self) {
+        let scale = self.renderer.as_ref().map_or(1.0, |renderer| renderer.scale());
+        self.metrics = TextMetrics::of(&self.font_system, &self.fonts, scale);
+    }
+
     /// 窗口尺寸变化处理。
     pub fn on_resized(&mut self) {
         if self.is_minimized() {
@@ -1056,9 +1065,14 @@ impl TincApp {
         }
         self.window_frame_changed();
         self.place_traffic_lights();
-        if let Some(renderer) = &mut self.renderer {
+        let rescaled = self.renderer.as_mut().is_some_and(|renderer| {
+            let before = renderer.scale();
             renderer.resize();
             self.window_size = renderer.logical_size();
+            renderer.scale() != before
+        });
+        if rescaled {
+            self.measure_fonts();
         }
         self.sync_terminal_sizes();
         self.request_redraw();
